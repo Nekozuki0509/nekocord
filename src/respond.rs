@@ -49,10 +49,6 @@ impl Responder {
         format!("{}/messages/@original", self.followup_path())
     }
 
-    pub fn replied(&self) -> bool {
-        *self.replied.lock().unwrap()
-    }
-
     pub fn set_replied(&self) -> bool {
         std::mem::replace(&mut *self.replied.lock().unwrap(), true)
     }
@@ -65,8 +61,20 @@ fn add_flags(body: &mut serde_json::Map<String, Value>, flags: u64) {
 
 /// 返信を、状況に合った API に置き換えて送る。
 pub(crate) async fn send_reply<T: 'static, K>(mut req: Req<T, K>) -> Result<T, ApiError> {
-    let Dest::Respond { responder, private } = std::mem::replace(&mut req.dest, Dest::Direct) else {
-        unreachable!("send_reply without responder");
+    let (responder, private) = match std::mem::replace(&mut req.dest, Dest::Direct) {
+        Dest::Respond { responder, private } => (responder, private),
+        Dest::Update(responder) => {
+            let data = Value::Object(std::mem::take(&mut req.body));
+            req.method = Method::Post;
+            req.path = responder.callback_path();
+            req.query = vec![("with_response", "true".into())];
+            req.body.insert("type".into(), json!(7));
+            req.body.insert("data".into(), data);
+            let json = req.bot.perform(req.action(), req.timeout).await?;
+            let value: Value = crate::req::parse_json(&json)?;
+            return (req.parse)(&value["resource"]["message"].to_string());
+        }
+        Dest::Direct => return req.run_direct().await,
     };
     let first = !responder.set_replied();
     req.method = Method::Post;

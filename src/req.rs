@@ -21,6 +21,8 @@ pub(crate) enum Dest {
     Direct,
     /// interaction への返信(状態に応じて送り先が変わる)
     Respond { responder: Arc<Responder>, private: bool },
+    /// ボタンが付いたメッセージを、最初の応答として書き換える
+    Update(Arc<Responder>),
 }
 
 /// 1回分の操作。`K` は操作ごとの設定メソッドを分けるための目印。
@@ -138,7 +140,7 @@ impl<T: 'static, K> Req<T, K> {
     }
 
     pub(crate) async fn run(self) -> Result<T, ApiError> {
-        if let Dest::Respond { .. } = self.dest {
+        if !matches!(self.dest, Dest::Direct) {
             return crate::respond::send_reply(self).await;
         }
         self.run_direct().await
@@ -170,7 +172,7 @@ impl<T: 'static, K: 'static> IntoFuture for Queued<T, K> {
     fn into_future(self) -> Self::IntoFuture {
         let req = self.0;
         async move {
-            if let Dest::Respond { .. } = req.dest {
+            if !matches!(req.dest, Dest::Direct) {
                 return Err(ApiError::Invalid("interaction への返信は queued にできません".into()));
             }
             req.bot.enqueue(req.action()).await

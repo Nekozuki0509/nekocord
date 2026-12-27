@@ -12,6 +12,7 @@ use crate::{
     ApiError, ChannelId, ChannelRef, GuildId, GuildRef, MessageId, MessageRef, UserId, UserRef,
     command::CommandDef,
     event::{ErrorHandler, EventReg},
+    ui::{PanelHandler, Waiter},
     wire::{Action, ActionReply},
 };
 
@@ -35,6 +36,8 @@ pub(crate) struct BotState {
     pub on_error: Mutex<Option<ErrorHandler>>,
     /// イベントの一時的な待ち受け。true を返したら外す
     taps: Mutex<Vec<(&'static str, Tap)>>,
+    pub waiters: Mutex<HashMap<String, Waiter>>,
+    pub panels: Mutex<Vec<PanelHandler>>,
 }
 
 pub(crate) type Tap = Box<dyn FnMut(&str) -> bool + Send>;
