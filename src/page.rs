@@ -60,9 +60,9 @@ impl<T: DeserializeOwned + Model + std::marker::Send + 'static> Paged<T> {
         }
         let mut req: Req<Vec<Value>> =
             Req::with(self.bind.bot, Method::Get, self.path.clone(), Box::new(crate::req::parse_json))
-                .query("limit", size);
+                .param("limit", size);
         if let Some(cursor) = self.cursor {
-            req = req.query(self.cursor_key, cursor);
+            req = req.param(self.cursor_key, cursor);
         }
         let raw = req.await?;
         let ids = raw

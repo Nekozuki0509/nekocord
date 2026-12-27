@@ -15,6 +15,13 @@ use crate::{
     wire::{Action, FilePart, HttpRequest, Method},
 };
 
+/// REST 以外の送り先。
+pub(crate) enum Custom {
+    /// Gateway の op。`body` が `d` になる
+    Gateway(u8),
+    Voice(crate::voice::VoiceOp),
+}
+
 pub(crate) type Parse<T> = Box<dyn FnOnce(&str) -> Result<T, ApiError> + Send>;
 
 pub(crate) enum Dest {
@@ -44,6 +51,7 @@ pub struct Req<T, K = ()> {
     /// ボタンなどを押せる人
     pub(crate) allow: Guard,
     pub(crate) kind: PhantomData<fn() -> K>,
+    pub(crate) custom: Option<Custom>,
     /// 組み立ての時点で分かった誤り
     pub(crate) invalid: Option<ApiError>,
 }
@@ -70,6 +78,7 @@ impl<T: 'static, K> Req<T, K> {
             dest: Dest::Direct,
             allow: Guard::new(),
             kind: PhantomData,
+            custom: None,
             invalid: None,
         }
     }
@@ -97,7 +106,7 @@ impl<T: 'static, K> Req<T, K> {
         self
     }
 
-    pub(crate) fn query(mut self, key: &'static str, value: impl ToString) -> Self {
+    pub(crate) fn param(mut self, key: &'static str, value: impl ToString) -> Self {
         self.query.retain(|(k, _)| *k != key);
         self.query.push((key, value.to_string()));
         self
@@ -125,6 +134,14 @@ impl<T: 'static, K> Req<T, K> {
     }
 
     pub(crate) fn to_action(&self) -> Action {
+        match &self.custom {
+            Some(Custom::Voice(op)) => return Action::Voice(op.clone()),
+            Some(Custom::Gateway(op)) => {
+                let payload = serde_json::json!({"op": op, "d": self.body});
+                return Action::Gateway(payload.to_string());
+            }
+            None => {}
+        }
         Action::Http(HttpRequest {
             method: self.method,
             path: self.full_path(),

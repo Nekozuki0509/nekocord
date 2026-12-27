@@ -102,6 +102,9 @@ struct Shared {
     regs: Mutex<HashMap<String, Registration>>,
     durable: Mutex<HashSet<String>>,
     sender: Mutex<Option<MessageSender>>,
+    presence: Mutex<Option<Value>>,
+    #[cfg(feature = "voice")]
+    voice: crate::voice_host::VoiceHost,
     /// 登録済みの内容(同じなら送り直さない)
     uploaded: tokio::sync::Mutex<HashMap<(String, Option<GuildId>), String>>,
 }
@@ -124,6 +127,9 @@ impl Module for Host {
             regs: Mutex::default(),
             durable: Mutex::new(load_durable(bot)),
             sender: Mutex::new(None),
+            presence: Mutex::new(None),
+            #[cfg(feature = "voice")]
+            voice: Default::default(),
             uploaded: Default::default(),
         });
 
@@ -313,15 +319,63 @@ impl Shared {
                 self.raw(request).await
             }
             Action::Gateway(payload) => {
-                let sender = self.sender.lock().unwrap().clone();
-                sender
-                    .ok_or_else(|| ApiError::Transport("Gateway に接続していません".into()))?
-                    .send(payload)
-                    .map_err(|e| ApiError::Transport(e.to_string()))?;
+                let payload = self.merge_presence(payload)?;
+                self.send_gateway(payload)?;
                 Ok(String::new())
             }
-            Action::Voice(op) => match op {},
+            #[cfg(feature = "voice")]
+            Action::Voice(op) => self.voice.execute(op).await,
+            #[cfg(not(feature = "voice"))]
+            Action::Voice(_) => Err(ApiError::Invalid("ホストが voice 機能なしでビルドされています".into())),
         }
+    }
+
+    fn send_gateway(&self, payload: String) -> Result<(), ApiError> {
+        self.sender
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| ApiError::Transport("Gateway に接続していません".into()))?
+            .send(payload)
+            .map_err(|e| ApiError::Transport(e.to_string()))
+    }
+
+    /// 状態表示は全部の項目を送る必要があるので、前の内容と合わせる。
+    fn merge_presence(&self, payload: String) -> Result<String, ApiError> {
+        let mut value: Value = crate::req::parse_json(&payload)?;
+        if value["op"] != 3 {
+            return Ok(payload);
+        }
+        let mut presence = self.presence.lock().unwrap();
+        let merged = presence.get_or_insert_with(
+            || json!({"since": null, "activities": [], "status": "online", "afk": false}),
+        );
+        if let (Some(merged), Some(new)) = (merged.as_object_mut(), value["d"].as_object()) {
+            merged.extend(new.clone());
+        }
+        value["d"] = merged.clone();
+        Ok(value.to_string())
+    }
+
+    /// 接続し直した場合に備えて、状態表示を送り直し、音声の準備をする。
+    fn on_ready(&self, data: &str) {
+        let presence = self.presence.lock().unwrap().clone();
+        if let Some(d) = presence
+            && let Err(e) = self.send_gateway(json!({"op": 3, "d": d}).to_string())
+        {
+            eprintln!("状態表示を送れません: {e}");
+        }
+        #[cfg(feature = "voice")]
+        {
+            let data: Value = serde_json::from_str(data).unwrap_or_default();
+            let user = data["user"]["id"].as_str().and_then(|s| s.parse().ok());
+            let sender = self.sender.lock().unwrap().clone();
+            if let (Some(user), Some(sender)) = (user, sender) {
+                self.voice.ready(sender, user);
+            }
+        }
+        #[cfg(not(feature = "voice"))]
+        let _ = data;
     }
 
     async fn register(&self, registration: Registration) -> Result<(), ApiError> {
@@ -373,6 +427,14 @@ impl Shared {
         let Ok(envelope) = serde_json::from_str::<Envelope>(text) else { return };
         let (0, Some(kind), Some(data)) = (envelope.op, envelope.t, envelope.d) else { return };
         let data = data.get().to_string();
+
+        if kind == "READY" {
+            self.on_ready(&data);
+        }
+        #[cfg(feature = "voice")]
+        if kind == "VOICE_STATE_UPDATE" || kind == "VOICE_SERVER_UPDATE" {
+            self.voice.gateway_event(text).await;
+        }
 
         if kind == "INTERACTION_CREATE" {
             let shared = self.clone();

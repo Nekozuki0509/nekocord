@@ -322,8 +322,8 @@ impl GuildRef {
     }
     pub fn search_members(&self, query: &str) -> Req<Vec<Member>> {
         model::<Vec<Member>, ()>(self.bind_in(), Get, self.path("/members/search"))
-            .query("query", query)
-            .query("limit", 1000)
+            .param("query", query)
+            .param("limit", 1000)
     }
     pub fn add_member(&self, user: impl Into<UserId>, oauth_token: &str) -> Req<()> {
         unit::<()>(self.bot, Put, self.path(&format!("/members/{}", user.into())))
@@ -472,16 +472,16 @@ impl GuildRef {
 
 impl<T: 'static> Req<T, AuditLog> {
     pub fn user(self, user: impl Into<UserId>) -> Self {
-        self.query("user_id", user.into())
+        self.param("user_id", user.into())
     }
     pub fn action(self, action: AuditAction) -> Self {
-        self.query("action_type", action as u16)
+        self.param("action_type", action as u16)
     }
     pub fn before(self, entry: u64) -> Self {
-        self.query("before", entry)
+        self.param("before", entry)
     }
     pub fn limit(self, limit: u8) -> Self {
-        self.query("limit", limit)
+        self.param("limit", limit)
     }
 }
 
@@ -545,7 +545,7 @@ pub enum AuditAction {
 impl<T: 'static> Req<T, Prune> {
     pub fn days(mut self, days: u8) -> Self {
         if self.method == Get {
-            self.query("days", days)
+            self.param("days", days)
         } else {
             self.body.insert("days".into(), json!(days));
             self
@@ -555,7 +555,7 @@ impl<T: 'static> Req<T, Prune> {
         let roles: Vec<RoleId> = roles.into_iter().map(Into::into).collect();
         if self.method == Get {
             let list = roles.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
-            self.query("include_roles", list)
+            self.param("include_roles", list)
         } else {
             self.set("include_roles", roles)
         }
@@ -950,7 +950,7 @@ impl WebhookRef {
         let path = self.token_path();
         let invalid = path.clone().err();
         let mut req = model::<Message, HookSend>(Bind::new(self.bot), Post, path.unwrap_or_default())
-            .query("wait", true)
+            .param("wait", true)
             .content(content);
         if let Some(e) = invalid {
             req.invalid = Some(e);
@@ -990,7 +990,7 @@ impl<T: 'static> Req<T, HookSend> {
         self.set("avatar_url", url)
     }
     pub fn thread(self, thread: impl Into<ChannelId>) -> Self {
-        self.query("thread_id", thread.into())
+        self.param("thread_id", thread.into())
     }
 }
 
