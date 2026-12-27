@@ -73,6 +73,21 @@ pub(crate) fn deserialize_u64<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D:
 }
 
 ids!(
-    GuildId, ChannelId, UserId, RoleId, MessageId, EmojiId, StickerId, EventId, WebhookId, RuleId,
-    InteractionId, ApplicationId, AttachmentId, TagId, IntegrationId, EntitlementId, SkuId,
+    GuildId,
+    ChannelId,
+    UserId,
+    RoleId,
+    MessageId,
+    EmojiId,
+    StickerId,
+    EventId,
+    WebhookId,
+    RuleId,
+    InteractionId,
+    ApplicationId,
+    AttachmentId,
+    TagId,
+    IntegrationId,
+    EntitlementId,
+    SkuId,
 );

@@ -95,9 +95,7 @@ impl VoiceHost {
     }
 
     fn songbird(&self) -> Result<&Songbird, ApiError> {
-        self.songbird
-            .get()
-            .ok_or_else(|| ApiError::Transport("Gateway に接続していません".into()))
+        self.songbird.get().ok_or_else(|| ApiError::Transport("Gateway に接続していません".into()))
     }
 
     fn call(&self, guild: GuildId) -> Result<Arc<tokio::sync::Mutex<Call>>, ApiError> {

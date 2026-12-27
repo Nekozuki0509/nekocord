@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use crate::{
-    ApiError, ApplicationId, Bot, ChannelId, ChannelRef, GuildId, GuildRef, InteractionId, Member,
-    Message, User,
+    ApiError, ApplicationId, Bot, ChannelId, ChannelRef, GuildId, GuildRef, InteractionId, Member, Message,
+    User,
     model::{Bind, Model},
     req::{Dest, Req, model, unit},
     send::Send,
@@ -156,8 +156,8 @@ impl Cmd {
 
     fn respond(&self, private: bool, content: impl Into<String>) -> Req<Message, Send> {
         let bind = Bind { bot: self.bot, guild: self.guild_id };
-        let mut req = model::<Message, Send>(bind, Method::Post, self.responder.followup_path())
-            .content(content);
+        let mut req =
+            model::<Message, Send>(bind, Method::Post, self.responder.followup_path()).content(content);
         req.dest = Dest::Respond { responder: self.responder.clone(), private };
         req
     }

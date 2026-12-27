@@ -4,8 +4,7 @@ use std::{collections::HashSet, time::Duration};
 
 use common::{Mock, Request};
 use nekocord::{
-    BOT, Bot, Button, ChannelId, Cmd, Discord, Modal, PanelButton, Press, choose, collect,
-    nekobus::Service,
+    BOT, Bot, Button, ChannelId, Cmd, Discord, Modal, PanelButton, Press, choose, collect, nekobus::Service,
 };
 use serde_json::{Value, json};
 

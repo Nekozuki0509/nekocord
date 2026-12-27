@@ -4,8 +4,8 @@ mod common;
 use common::Mock;
 use futures::TryStreamExt;
 use nekocord::{
-    ApiError, AuditAction, BOT, ChannelKind, Discord, Method, Permissions, RoleId, TagId, UserId,
-    days, mins, nekobus::Service, secs,
+    ApiError, AuditAction, BOT, ChannelKind, Discord, Method, Permissions, RoleId, TagId, UserId, days, mins,
+    nekobus::Service, secs,
 };
 use serde_json::{Value, json};
 
@@ -110,7 +110,7 @@ async fn all_admin_operations() {
         bot.me().suppress_in(1u64); bot.me().unsuppress_in(1u64);
         bot.app().fetch(); bot.app().set_description("d"); bot.app().authorization(); bot.app().id();
         bot.app().emojis(); bot.app().emoji(8u64).delete(); bot.app().create_emoji("e", png);
-        bot.app().skus(); bot.app().entitlements(); bot.app().create_test_entitlement(8u64, 1, 1);
+        bot.app().skus(); bot.app().entitlements(); bot.app().create_test_entitlement(8u64, UserId(1));
         bot.app().delete_test_entitlement(8u64); bot.app().commands(); bot.app().command(8).fetch();
         bot.app().command(8).delete();
         bot.invite("c").fetch(); bot.invite("c").delete(); bot.template("c").fetch();

@@ -82,9 +82,7 @@ impl Guard {
             || role(&self.not_roles)
             || channel(&self.not_channels)
             || category(&self.not_categories);
-        let who = (self.users.is_empty() && self.roles.is_empty())
-            || user(&self.users)
-            || role(&self.roles);
+        let who = (self.users.is_empty() && self.roles.is_empty()) || user(&self.users) || role(&self.roles);
         let place = (self.channels.is_empty() && self.categories.is_empty())
             || channel(&self.channels)
             || category(&self.categories);

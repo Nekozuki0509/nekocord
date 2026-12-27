@@ -7,11 +7,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    ApiError, ApplicationId, AutoModRule, Bot, Channel, ChannelId, ChannelKind, ChannelRef,
-    EmojiId, EntitlementId, EventId, EventRef, Guild, GuildId, GuildRef, HookSend, IntegrationId,
-    Member, MemberRef, Message, MessageId, MessageRef, OptStr, Paged, Permissions, Role, RoleId,
-    RoleRef, RuleId, RuleRef, ScheduledEvent, SkuId, Sticker, StickerId, StickerRef,
-    TagId, Timestamp, User, UserId, UserRef, WebhookId,
+    ApiError, ApplicationId, AutoModRule, Bot, Channel, ChannelId, ChannelKind, ChannelRef, EmojiId,
+    EntitlementId, EventId, EventRef, Guild, GuildId, GuildRef, HookSend, IntegrationId, Member, MemberRef,
+    Message, MessageId, MessageRef, OptStr, Paged, Permissions, Role, RoleId, RoleRef, RuleId, RuleRef,
+    ScheduledEvent, SkuId, Sticker, StickerId, StickerRef, TagId, Timestamp, User, UserId, UserRef,
+    WebhookId,
     model::{Bind, Model},
     req::{Req, model, pick, unit},
     util::data_uri,
@@ -26,8 +26,19 @@ macro_rules! markers {
     ($($name:ident),+) => {$(pub struct $name;)+};
 }
 markers!(
-    CreateChannel, CreateRole, CreateInvite, CreateThread, ForumPost, Ban, AuditLog, Prune,
-    Overwrite, CreateWebhook, CreateRule, CreateEvent, Raw
+    CreateChannel,
+    CreateRole,
+    CreateInvite,
+    CreateThread,
+    ForumPost,
+    Ban,
+    AuditLog,
+    Prune,
+    Overwrite,
+    CreateWebhook,
+    CreateRule,
+    CreateEvent,
+    Raw
 );
 
 macro_rules! setters {
@@ -305,11 +316,13 @@ impl GuildRef {
     pub fn create_announcement(&self, name: &str) -> Req<Channel, CreateChannel> {
         self.create_channel(ChannelKind::Announcement, name)
     }
-    pub fn reorder_channels<I: Into<ChannelId>>(&self, positions: impl IntoIterator<Item = (I, u32)>) -> Req<()> {
+    pub fn reorder_channels<I: Into<ChannelId>>(
+        &self,
+        positions: impl IntoIterator<Item = (I, u32)>,
+    ) -> Req<()> {
         let mut req = unit::<()>(self.bot, Patch, self.path("/channels"));
-        req.raw_body = Some(
-            positions.into_iter().map(|(id, p)| json!({"id": id.into(), "position": p})).collect(),
-        );
+        req.raw_body =
+            Some(positions.into_iter().map(|(id, p)| json!({"id": id.into(), "position": p})).collect());
         req
     }
     pub fn active_threads(&self) -> Req<ThreadList> {
@@ -351,9 +364,8 @@ impl GuildRef {
     }
     pub fn reorder_roles<I: Into<RoleId>>(&self, positions: impl IntoIterator<Item = (I, u32)>) -> Req<()> {
         let mut req = unit::<()>(self.bot, Patch, self.path("/roles"));
-        req.raw_body = Some(
-            positions.into_iter().map(|(id, p)| json!({"id": id.into(), "position": p})).collect(),
-        );
+        req.raw_body =
+            Some(positions.into_iter().map(|(id, p)| json!({"id": id.into(), "position": p})).collect());
         req
     }
     pub fn role_member_counts(&self) -> Req<Value> {
@@ -372,7 +384,13 @@ impl GuildRef {
     pub fn stickers(&self) -> Req<Vec<Sticker>> {
         model(self.bind_in(), Get, self.path("/stickers"))
     }
-    pub fn create_sticker(&self, name: &str, description: &str, tags: &str, file: impl Into<Vec<u8>>) -> Req<Sticker> {
+    pub fn create_sticker(
+        &self,
+        name: &str,
+        description: &str,
+        tags: &str,
+        file: impl Into<Vec<u8>>,
+    ) -> Req<Sticker> {
         let mut req = model::<Sticker, ()>(self.bind_in(), Post, self.path("/stickers"))
             .set("name", name)
             .set("description", description)
@@ -392,20 +410,41 @@ impl GuildRef {
     pub fn events(&self) -> Req<Vec<ScheduledEvent>> {
         model(self.bind_in(), Get, self.path("/scheduled-events"))
     }
-    fn create_event(&self, name: &str, kind: u8, start: impl Into<Timestamp>) -> Req<ScheduledEvent, CreateEvent> {
+    fn create_event(
+        &self,
+        name: &str,
+        kind: u8,
+        start: impl Into<Timestamp>,
+    ) -> Req<ScheduledEvent, CreateEvent> {
         model::<ScheduledEvent, CreateEvent>(self.bind_in(), Post, self.path("/scheduled-events"))
             .set("name", name)
             .set("privacy_level", 2)
             .set("entity_type", kind)
             .set("scheduled_start_time", start.into())
     }
-    pub fn create_voice_event(&self, name: &str, channel: impl Into<ChannelId>, start: impl Into<Timestamp>) -> Req<ScheduledEvent, CreateEvent> {
+    pub fn create_voice_event(
+        &self,
+        name: &str,
+        channel: impl Into<ChannelId>,
+        start: impl Into<Timestamp>,
+    ) -> Req<ScheduledEvent, CreateEvent> {
         self.create_event(name, 2, start).set("channel_id", channel.into())
     }
-    pub fn create_stage_event(&self, name: &str, channel: impl Into<ChannelId>, start: impl Into<Timestamp>) -> Req<ScheduledEvent, CreateEvent> {
+    pub fn create_stage_event(
+        &self,
+        name: &str,
+        channel: impl Into<ChannelId>,
+        start: impl Into<Timestamp>,
+    ) -> Req<ScheduledEvent, CreateEvent> {
         self.create_event(name, 1, start).set("channel_id", channel.into())
     }
-    pub fn create_external_event(&self, name: &str, place: &str, start: impl Into<Timestamp>, end: impl Into<Timestamp>) -> Req<ScheduledEvent, CreateEvent> {
+    pub fn create_external_event(
+        &self,
+        name: &str,
+        place: &str,
+        start: impl Into<Timestamp>,
+        end: impl Into<Timestamp>,
+    ) -> Req<ScheduledEvent, CreateEvent> {
         self.create_event(name, 3, start)
             .set("entity_metadata", json!({"location": place}))
             .set("scheduled_end_time", end.into())
@@ -415,7 +454,13 @@ impl GuildRef {
     pub fn auto_mod_rules(&self) -> Req<Vec<AutoModRule>> {
         model(self.bind_in(), Get, self.path("/auto-moderation/rules"))
     }
-    fn create_rule(&self, name: &str, event: u8, trigger: u8, metadata: Value) -> Req<AutoModRule, CreateRule> {
+    fn create_rule(
+        &self,
+        name: &str,
+        event: u8,
+        trigger: u8,
+        metadata: Value,
+    ) -> Req<AutoModRule, CreateRule> {
         model::<AutoModRule, CreateRule>(self.bind_in(), Post, self.path("/auto-moderation/rules"))
             .set("name", name)
             .set("event_type", event)
@@ -424,7 +469,11 @@ impl GuildRef {
             .set("enabled", true)
             .set("actions", json!([]))
     }
-    pub fn create_keyword_rule<S: Into<String>>(&self, name: &str, words: impl IntoIterator<Item = S>) -> Req<AutoModRule, CreateRule> {
+    pub fn create_keyword_rule<S: Into<String>>(
+        &self,
+        name: &str,
+        words: impl IntoIterator<Item = S>,
+    ) -> Req<AutoModRule, CreateRule> {
         let words: Vec<String> = words.into_iter().map(Into::into).collect();
         self.create_rule(name, 1, 1, json!({"keyword_filter": words}))
     }
@@ -439,7 +488,11 @@ impl GuildRef {
     pub fn create_mention_spam_rule(&self, name: &str, max_mentions: u8) -> Req<AutoModRule, CreateRule> {
         self.create_rule(name, 1, 5, json!({"mention_total_limit": max_mentions}))
     }
-    pub fn create_member_profile_rule<S: Into<String>>(&self, name: &str, words: impl IntoIterator<Item = S>) -> Req<AutoModRule, CreateRule> {
+    pub fn create_member_profile_rule<S: Into<String>>(
+        &self,
+        name: &str,
+        words: impl IntoIterator<Item = S>,
+    ) -> Req<AutoModRule, CreateRule> {
         let words: Vec<String> = words.into_iter().map(Into::into).collect();
         self.create_rule(name, 2, 6, json!({"keyword_filter": words}))
     }
@@ -845,8 +898,10 @@ impl MessageRef {
         pick(self.bot, Get, self.path(""), "/content")
     }
     pub fn forward(&self, to: impl Into<ChannelId>) -> Req<Message> {
-        model::<Message, ()>(Bind::new(self.bot), Post, format!("channels/{}/messages", to.into()))
-            .set("message_reference", json!({"type": 1, "message_id": self.id, "channel_id": self.channel_id}))
+        model::<Message, ()>(Bind::new(self.bot), Post, format!("channels/{}/messages", to.into())).set(
+            "message_reference",
+            json!({"type": 1, "message_id": self.id, "channel_id": self.channel_id}),
+        )
     }
     pub fn set_content(&self, content: &str) -> Req<()> {
         patch(self.bot, self.path(""), "content", content)
@@ -854,8 +909,9 @@ impl MessageRef {
     pub fn set_embeds(&self, embeds: impl serde::Serialize) -> Req<()> {
         patch(self.bot, self.path(""), "embeds", embeds)
     }
-    pub fn set_components(&self, rows: impl serde::Serialize) -> Req<()> {
-        patch(self.bot, self.path(""), "components", rows)
+    /// `[]` でボタンを消す。
+    pub fn set_components(&self, rows: impl IntoIterator<Item = Value>) -> Req<()> {
+        patch(self.bot, self.path(""), "components", rows.into_iter().collect::<Vec<_>>())
     }
     pub fn suppress_embeds(&self) -> Req<()> {
         patch(self.bot, self.path(""), "flags", 1 << 2)
@@ -884,7 +940,13 @@ impl MessageRef {
         unit(self.bot, Delete, self.path(&format!("/reactions/{}/{}", emoji.code(), user.into())))
     }
     pub fn reaction_users(&self, emoji: impl ReactionEmoji) -> Paged<User> {
-        Paged::new(Bind::new(self.bot), self.path(&format!("/reactions/{}", emoji.code())), 100, "after", "/id")
+        Paged::new(
+            Bind::new(self.bot),
+            self.path(&format!("/reactions/{}", emoji.code())),
+            100,
+            "after",
+            "/id",
+        )
     }
     pub fn clear_reaction(&self, emoji: impl ReactionEmoji) -> Req<()> {
         unit(self.bot, Delete, self.path(&format!("/reactions/{}", emoji.code())))
@@ -1286,6 +1348,20 @@ impl Me {
     }
 }
 
+pub trait EntitlementOwner {
+    fn owner(&self) -> (u64, u8);
+}
+impl EntitlementOwner for GuildId {
+    fn owner(&self) -> (u64, u8) {
+        (self.0, 1)
+    }
+}
+impl EntitlementOwner for UserId {
+    fn owner(&self) -> (u64, u8) {
+        (self.0, 2)
+    }
+}
+
 /// アプリ。
 pub struct App(Bot);
 
@@ -1334,8 +1410,9 @@ impl App {
     pub fn entitlements(&self) -> Req<Vec<Value>> {
         values(self.0, Get, Self::path("/entitlements"))
     }
-    /// `owner` はサーバーの場合 `owner_type` が1、ユーザーは2。
-    pub fn create_test_entitlement(&self, sku: impl Into<SkuId>, owner: u64, owner_type: u8) -> Req<Value> {
+    /// 持ち主はサーバー(`GuildId`)かユーザー(`UserId`)。
+    pub fn create_test_entitlement(&self, sku: impl Into<SkuId>, owner: impl EntitlementOwner) -> Req<Value> {
+        let (owner, owner_type) = owner.owner();
         value(self.0, Post, Self::path("/entitlements"))
             .set("sku_id", sku.into())
             .set("owner_id", owner.to_string())

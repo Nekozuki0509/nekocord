@@ -27,7 +27,10 @@ pub(crate) type Parse<T> = Box<dyn FnOnce(&str) -> Result<T, ApiError> + Send>;
 pub(crate) enum Dest {
     Direct,
     /// interaction への返信(状態に応じて送り先が変わる)
-    Respond { responder: Arc<Responder>, private: bool },
+    Respond {
+        responder: Arc<Responder>,
+        private: bool,
+    },
     /// ボタンが付いたメッセージを、最初の応答として書き換える
     Update(Arc<Responder>),
 }
@@ -239,8 +242,7 @@ where
         Box::new(move |json| {
             let value: Value = parse_json(json)?;
             let part = value.pointer(pointer).cloned().unwrap_or(Value::Null);
-            serde_json::from_value(part)
-                .map_err(|e| ApiError::Transport(format!("応答を読めません: {e}")))
+            serde_json::from_value(part).map_err(|e| ApiError::Transport(format!("応答を読めません: {e}")))
         }),
     )
 }

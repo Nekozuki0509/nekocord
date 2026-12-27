@@ -75,9 +75,13 @@ async fn command_from_separate_service() {
     bot.command("give", "渡す")
         .permission(Permissions::ADMINISTRATOR)
         .arg("member", Type::MEMBER, "相手")
-        .arg("item", Type::STRING.autocomplete(|ac| async move {
-            Ok((0..40).map(|i| format!("{}{i}", ac.input())).collect::<Vec<_>>())
-        }), "アイテム")
+        .arg(
+            "item",
+            Type::STRING.autocomplete(|ac| async move {
+                Ok((0..40).map(|i| format!("{}{i}", ac.input())).collect::<Vec<_>>())
+            }),
+            "アイテム",
+        )
         .arg("count", Type::INTEGER.range(1..=64).optional(), "個数")
         .handle(give);
     bot.command("fail", "失敗する").handle(|_cx: Cmd| async move { Err::<(), _>(anyhow::anyhow!("x")) });
@@ -90,7 +94,8 @@ async fn command_from_separate_service() {
     assert_eq!(body["options"][0]["options"][2]["max_value"], 64);
     assert!(body["default_member_permissions"].is_null());
 
-    let options = json!([{"name": "member", "type": 6, "value": "9"}, {"name": "item", "type": 3, "value": "魚"}]);
+    let options =
+        json!([{"name": "member", "type": 6, "value": "9"}, {"name": "item", "type": 3, "value": "魚"}]);
     mock.event("INTERACTION_CREATE", interaction("give", options.clone(), "8"));
     let r = mock.expect("POST", "interactions/55/tk/callback").await;
     assert_eq!(r.json()["type"], 5);
@@ -110,7 +115,8 @@ async fn command_from_separate_service() {
     assert_eq!(r.json()["flags"], 64);
 
     // 補完は25件まで
-    let mut ac = interaction("give", json!([{"name": "item", "type": 3, "value": "a", "focused": true}]), "0");
+    let mut ac =
+        interaction("give", json!([{"name": "item", "type": 3, "value": "a", "focused": true}]), "0");
     ac["type"] = json!(4);
     mock.event("INTERACTION_CREATE", ac);
     let r = mock.expect("POST", "interactions/55/tk/callback").await;

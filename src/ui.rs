@@ -20,8 +20,8 @@ use tokio::{
 };
 
 use crate::{
-    ApiError, Bot, ChannelId, ChannelRef, Cmd, Event, GuildId, HandlerError, Member, Message,
-    MessageCreate, MessageRef, ReactionAdd, RoleId, Scope, Sending, User, UserId,
+    ApiError, Bot, ChannelId, ChannelRef, Cmd, Event, GuildId, HandlerError, Member, Message, MessageCreate,
+    MessageRef, ReactionAdd, RoleId, Scope, Sending, User, UserId,
     guard::Guard,
     model::{Bind, Model},
     req::{Dest, Req, model, unit},
@@ -198,7 +198,8 @@ impl Modal {
         Self { title: title.into(), fields: Vec::new() }
     }
     fn input(mut self, style: u8, id: &str, label: &str) -> Self {
-        self.fields.push(json!({"type": 4, "style": style, "custom_id": id, "label": label, "required": true}));
+        self.fields
+            .push(json!({"type": 4, "style": style, "custom_id": id, "label": label, "required": true}));
         self
     }
     /// 1行の入力欄。
@@ -255,15 +256,15 @@ impl Press {
         let mut message: Option<Message> = serde_json::from_value(data["message"].clone()).ok();
         message.bind(Bind { bot, guild: cx.guild_id });
         let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let values = data["data"]["values"]
-            .as_array()
-            .map(|a| a.iter().map(text).collect())
-            .unwrap_or_default();
+        let values =
+            data["data"]["values"].as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default();
         let fields = data["data"]["components"]
             .as_array()
             .into_iter()
             .flatten()
-            .flat_map(|row| row["components"].as_array().cloned().unwrap_or_else(|| vec![row["component"].clone()]))
+            .flat_map(|row| {
+                row["components"].as_array().cloned().unwrap_or_else(|| vec![row["component"].clone()])
+            })
             .map(|c| (text(&c["custom_id"]), text(&c["value"])))
             .collect();
         Self {
@@ -301,9 +302,8 @@ impl Press {
     }
 
     fn respond(&self, private: bool, content: impl Into<String>) -> Req<Message, Sending> {
-        let mut req =
-            model::<Message, Sending>(self.bind(), Method::Post, self.responder.followup_path())
-                .content(content);
+        let mut req = model::<Message, Sending>(self.bind(), Method::Post, self.responder.followup_path())
+            .content(content);
         req.dest = Dest::Respond { responder: self.responder.clone(), private };
         req
     }
@@ -319,8 +319,7 @@ impl Press {
 
     fn update(&self) -> Req<Message, Sending> {
         let responder = &self.responder;
-        let mut req =
-            model::<Message, Sending>(self.bind(), Method::Patch, responder.original_path());
+        let mut req = model::<Message, Sending>(self.bind(), Method::Patch, responder.original_path());
         // まだ何も返していなければ、その場で書き換える応答にする
         if responder.deferred == Deferred::None && !responder.set_replied() {
             req.dest = Dest::Update(responder.clone());
@@ -382,9 +381,8 @@ pub(crate) struct Waiter {
 }
 
 fn nonce() -> String {
-    static START: LazyLock<u128> = LazyLock::new(|| {
-        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
-    });
+    static START: LazyLock<u128> =
+        LazyLock::new(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()));
     static NEXT: AtomicU64 = AtomicU64::new(0);
     format!("{:x}-{}", *START, NEXT.fetch_add(1, Ordering::Relaxed))
 }
@@ -469,11 +467,7 @@ pub struct Buttons {
 
 impl Buttons {
     #[doc(hidden)]
-    pub async fn ask(
-        req: Req<Message, Sending>,
-        buttons: Vec<Button>,
-        keep: bool,
-    ) -> Result<Self, ApiError> {
+    pub async fn ask(req: Req<Message, Sending>, buttons: Vec<Button>, keep: bool) -> Result<Self, ApiError> {
         let listen = Listen::new(req.bot, req.allow.clone(), req.wait_time());
         let components = buttons
             .iter()
@@ -699,7 +693,13 @@ impl<'a, T> Select<'a, T> {
                 .collect();
             let limit = max.min(options.len());
             // 1ページなら Discord 側で下限を確かめられる
-            let lower = if pages == 1 { min.min(limit) } else if many { 0 } else { 1 };
+            let lower = if pages == 1 {
+                min.min(limit)
+            } else if many {
+                0
+            } else {
+                1
+            };
             let mut view = vec![json!({"type": 1, "components": [{
                 "type": 3, "custom_id": listen.id(false, "s")?, "options": options,
                 "min_values": lower, "max_values": limit,
@@ -710,7 +710,9 @@ impl<'a, T> Select<'a, T> {
                     Button::secondary("▶").json(listen.id(false, "n")?),
                 ];
                 if many {
-                    buttons.push(Button::primary(format!("決定({}件)", chosen.len())).json(listen.id(false, "ok")?));
+                    buttons.push(
+                        Button::primary(format!("決定({}件)", chosen.len())).json(listen.id(false, "ok")?),
+                    );
                 }
                 view.extend(rows(buttons));
             }
@@ -795,7 +797,8 @@ impl<Id: From<u64>> SelectId<Id> {
 
     pub async fn wait(self) -> Result<Option<(Id, Press)>, ApiError> {
         let mut listen = Listen::new(self.req.bot, self.req.allow.clone(), self.req.wait_time());
-        let menu = json!({"type": 1, "components": [{"type": self.kind, "custom_id": listen.id(false, "s")?}]});
+        let menu =
+            json!({"type": 1, "components": [{"type": self.kind, "custom_id": listen.id(false, "s")?}]});
         let sent = send_with(self.req, vec![menu]).await?;
         let Some(press) = listen.next().await else {
             clear_components(listen.bot, sent.path).await;
@@ -862,16 +865,14 @@ impl IntoFuture for OpenModal {
             let Self { responder, modal, timeout } = self;
             if responder.deferred != Deferred::None || responder.set_replied() {
                 return Err(ApiError::Invalid(
-                    "モーダルは最初の応答でだけ開けます(.opens_modal() / .no_defer() を付けてください)".into(),
+                    "モーダルは最初の応答でだけ開けます(.opens_modal() / .no_defer() を付けてください)"
+                        .into(),
                 ));
             }
             // 開いた本人だけが送信できるので、制限は不要
             let mut listen = Listen::new(responder.bot, Guard::new(), timeout);
-            let inputs: Vec<Value> = modal
-                .fields
-                .iter()
-                .map(|f| json!({"type": 1, "components": [f]}))
-                .collect();
+            let inputs: Vec<Value> =
+                modal.fields.iter().map(|f| json!({"type": 1, "components": [f]})).collect();
             let custom_id = listen.id(false, "modal")?;
             unit::<()>(responder.bot, Method::Post, responder.callback_path())
                 .set("type", 9)
@@ -931,7 +932,8 @@ impl<E: Event + Sync> IntoFuture for WaitFor<E> {
                 let Ok(event) = E::decode(bot, json) else { return false };
                 let scope = event.scope();
                 let same_message = message.is_none_or(|id| {
-                    serde_json::from_str::<Value>(json).is_ok_and(|v| v["message_id"] == id.to_string().as_str())
+                    serde_json::from_str::<Value>(json)
+                        .is_ok_and(|v| v["message_id"] == id.to_string().as_str())
                 });
                 if scope.channel != Some(channel) || !same_message || !guard.allows(&scope) {
                     return false;
@@ -1022,13 +1024,8 @@ impl Bot {
 
         if flags.starts_with('w') {
             let nonce = rest.split(':').next().unwrap_or_default();
-            let waiter = self
-                .state()
-                .waiters
-                .lock()
-                .unwrap()
-                .get(nonce)
-                .map(|w| (w.tx.clone(), w.allow.clone()));
+            let waiter =
+                self.state().waiters.lock().unwrap().get(nonce).map(|w| (w.tx.clone(), w.allow.clone()));
             let notice = match waiter {
                 Some((_, allow)) if !allow.allows(&press.scope()) => "操作できません",
                 Some((tx, _)) if tx.send((data, deferred)).is_ok() => return,

@@ -10,8 +10,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    Bot, Channel, ChannelId, Cmd, Guild, GuildId, Member, Message, MessageId, Role, RoleId, Scope,
-    User, UserId,
+    Bot, Channel, ChannelId, Cmd, Guild, GuildId, Member, Message, MessageId, Role, RoleId, Scope, User,
+    UserId,
     guard::Guard,
     model::{Bind, Model},
 };
@@ -253,12 +253,10 @@ pub struct HandlerError {
     pub interaction: Option<Cmd>,
 }
 
-pub(crate) type ErrorHandler =
-    Arc<dyn Fn(HandlerError) -> BoxFuture<'static, ()> + std::marker::Send + Sync>;
+pub(crate) type ErrorHandler = Arc<dyn Fn(HandlerError) -> BoxFuture<'static, ()> + std::marker::Send + Sync>;
 
-type Run = Arc<
-    dyn Fn(Bot, Arc<str>, Guard) -> BoxFuture<'static, anyhow::Result<()>> + std::marker::Send + Sync,
->;
+type Run =
+    Arc<dyn Fn(Bot, Arc<str>, Guard) -> BoxFuture<'static, anyhow::Result<()>> + std::marker::Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct EventReg {

@@ -247,11 +247,7 @@ fn http_error(e: twilight_http::Error) -> ApiError {
             if !value["errors"].is_null() {
                 message = format!("{message} {}", value["errors"]);
             }
-            ApiError::Api {
-                status: status.get(),
-                code: value["code"].as_u64().unwrap_or(0),
-                message,
-            }
+            ApiError::Api { status: status.get(), code: value["code"].as_u64().unwrap_or(0), message }
         }
         ErrorType::Unauthorized => {
             ApiError::Api { status: 401, code: 0, message: "トークンが無効です".into() }
@@ -272,9 +268,7 @@ impl Shared {
         if let Some(reason) = &request.reason {
             let encoded = utf8_percent_encode(reason, NON_ALPHANUMERIC).to_string();
             let value = encoded.parse().map_err(|_| ApiError::Invalid("reason".into()))?;
-            let name = "x-audit-log-reason"
-                .parse()
-                .map_err(|_| ApiError::Invalid("reason".into()))?;
+            let name = "x-audit-log-reason".parse().map_err(|_| ApiError::Invalid("reason".into()))?;
             builder = builder.headers([(name, value)].into_iter());
         }
         let request = builder.build().map_err(http_error)?;
@@ -385,8 +379,7 @@ impl Shared {
                 let mut durable = self.durable.lock().unwrap();
                 let before = durable.len();
                 durable.extend(registration.durable.iter().cloned());
-                (durable.len() != before)
-                    .then(|| durable.iter().cloned().collect::<Vec<_>>().join("\n"))
+                (durable.len() != before).then(|| durable.iter().cloned().collect::<Vec<_>>().join("\n"))
             };
             if let Some(text) = text
                 && let Err(e) = std::fs::write(durable_file(self.bot), text)
@@ -462,9 +455,7 @@ impl Shared {
         let id = data["id"].as_str().unwrap_or_default().to_string();
         let token = data["token"].as_str().unwrap_or_default().to_string();
         let callback = format!("interactions/{id}/{token}/callback");
-        let notice = |text: &str| {
-            json!({"type": 4, "data": {"content": text, "flags": EPHEMERAL}})
-        };
+        let notice = |text: &str| json!({"type": 4, "data": {"content": text, "flags": EPHEMERAL}});
 
         match data["type"].as_u64() {
             // コマンド
@@ -499,8 +490,7 @@ impl Shared {
             Some(kind @ (3 | 5)) => {
                 let custom = data["data"]["custom_id"].as_str().unwrap_or_default();
                 let mut parts = custom.splitn(3, ':');
-                let (Some(service), Some(flags), Some(_)) = (parts.next(), parts.next(), parts.next())
-                else {
+                let (Some(service), Some(flags), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
                     return Ok(());
                 };
                 let service = service.to_string();
@@ -545,9 +535,8 @@ impl Shared {
         callback: &str,
     ) -> Result<(), ApiError> {
         let call = InteractionCall { json, deferred };
-        let result: Result<(), _> = ctx
-            .call_timeout(service, &self.bot.op("interaction"), &call, Duration::from_secs(3))
-            .await;
+        let result: Result<(), _> =
+            ctx.call_timeout(service, &self.bot.op("interaction"), &call, Duration::from_secs(3)).await;
         let Err(e) = result else { return Ok(()) };
         eprintln!("{service} に届きません: {e}");
         let app = data["application_id"].as_str().unwrap_or_default();

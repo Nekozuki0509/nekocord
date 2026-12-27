@@ -29,7 +29,13 @@ pub struct Paged<T> {
 }
 
 impl<T: DeserializeOwned + Model + std::marker::Send + 'static> Paged<T> {
-    pub(crate) fn new(bind: Bind, path: String, per_page: usize, cursor_key: &'static str, id_at: &'static str) -> Self {
+    pub(crate) fn new(
+        bind: Bind,
+        path: String,
+        per_page: usize,
+        cursor_key: &'static str,
+        id_at: &'static str,
+    ) -> Self {
         Self { bind, path, per_page, limit: None, cursor_key, cursor: None, id_at, _t: PhantomData }
     }
 
@@ -65,9 +71,7 @@ impl<T: DeserializeOwned + Model + std::marker::Send + 'static> Paged<T> {
             req = req.param(self.cursor_key, cursor);
         }
         let raw = req.await?;
-        let ids = raw
-            .iter()
-            .filter_map(|v| v.pointer(self.id_at)?.as_str()?.parse::<u64>().ok());
+        let ids = raw.iter().filter_map(|v| v.pointer(self.id_at)?.as_str()?.parse::<u64>().ok());
         self.cursor = if self.cursor_key == "before" { ids.min() } else { ids.max() };
         let more = raw.len() == size && self.cursor.is_some();
         if let Some(limit) = &mut self.limit {
@@ -84,20 +88,21 @@ impl<T: DeserializeOwned + Model + std::marker::Send + 'static> Paged<T> {
 
     pub fn stream(self) -> impl Stream<Item = Result<T, ApiError>> + std::marker::Send + Unpin {
         let state = (self, VecDeque::new(), true);
-        let stream: BoxStream<'static, _> = futures::stream::try_unfold(state, |(mut s, mut buf, mut more)| async move {
-            loop {
-                if let Some(item) = buf.pop_front() {
-                    return Ok(Some((item, (s, buf, more))));
+        let stream: BoxStream<'static, _> =
+            futures::stream::try_unfold(state, |(mut s, mut buf, mut more)| async move {
+                loop {
+                    if let Some(item) = buf.pop_front() {
+                        return Ok(Some((item, (s, buf, more))));
+                    }
+                    if !more {
+                        return Ok(None);
+                    }
+                    let (items, next) = s.page().await?;
+                    buf.extend(items);
+                    more = next;
                 }
-                if !more {
-                    return Ok(None);
-                }
-                let (items, next) = s.page().await?;
-                buf.extend(items);
-                more = next;
-            }
-        })
-        .boxed();
+            })
+            .boxed();
         stream
     }
 }

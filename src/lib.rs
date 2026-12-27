@@ -18,20 +18,15 @@ mod respond;
 mod send;
 mod ui;
 mod util;
+pub mod voice;
 #[cfg(feature = "voice")]
 mod voice_host;
-pub mod voice;
 pub mod wire;
 
 pub use api::*;
 pub use bot::{BOT, Bot};
-pub use page::Paged;
-pub use util::{Timestamp, days, hours, mins, secs};
-pub use voice::{PlayState, Status, Track, TrackInfo, Voice};
-pub use wire::Method;
 pub use command::{
-    ArgType, Autocomplete, Choice, CommandBuilder, CommandHandler, FromArg, IntoChoice,
-    Mentionable, Type,
+    ArgType, Autocomplete, Choice, CommandBuilder, CommandHandler, FromArg, IntoChoice, Mentionable, Type,
 };
 pub use error::ApiError;
 pub use event::*;
@@ -39,10 +34,14 @@ pub use guard::{Guard, Scope};
 pub use host::{Discord, Host};
 pub use id::*;
 pub use model::*;
+pub use page::Paged;
 pub use req::{OptStr, Queued, Req};
 pub use respond::Cmd;
 pub use send::{AllowedMentions, Composes, HookSend, Send as Sending};
 pub use twilight_gateway::Intents;
 pub use ui::*;
+pub use util::{Timestamp, days, hours, mins, secs};
+pub use voice::{PlayState, Status, Track, TrackInfo, Voice};
+pub use wire::Method;
 
 pub use nekobus;

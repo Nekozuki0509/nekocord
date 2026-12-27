@@ -115,7 +115,6 @@ impl<T: 'static, K: Composes> Req<T, K> {
     pub fn no_ping(self) -> Self {
         self.set("allowed_mentions", json!({"parse": ["users", "roles", "everyone"], "replied_user": false}))
     }
-
 }
 
 impl<T: 'static> Req<T, Send> {

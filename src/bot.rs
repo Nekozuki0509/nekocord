@@ -70,11 +70,7 @@ impl Bot {
 
     /// nekobus の op / topic 名。
     pub(crate) fn op(self, what: &str) -> String {
-        if self.name.is_empty() {
-            format!("discord.{what}")
-        } else {
-            format!("discord.{}.{what}", self.name)
-        }
+        if self.name.is_empty() { format!("discord.{what}") } else { format!("discord.{}.{what}", self.name) }
     }
 
     /// Discord に接続しているサービスの名前。

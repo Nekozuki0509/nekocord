@@ -27,16 +27,9 @@ const ALWAYS: [&str; 2] = ["MESSAGE_CREATE", "MESSAGE_REACTION_ADD"];
 impl Bot {
     fn registration(self, service: &str) -> Registration {
         let state = self.state();
-        let commands: Vec<_> =
-            state.commands.lock().unwrap().iter().map(|c| c.spec.clone()).collect();
-        let durable: BTreeSet<_> = state
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|e| e.durable)
-            .map(|e| e.kind.to_string())
-            .collect();
+        let commands: Vec<_> = state.commands.lock().unwrap().iter().map(|c| c.spec.clone()).collect();
+        let durable: BTreeSet<_> =
+            state.events.lock().unwrap().iter().filter(|e| e.durable).map(|e| e.kind.to_string()).collect();
         Registration { service: service.to_string(), commands, durable: durable.into_iter().collect() }
     }
 
@@ -94,14 +87,7 @@ impl Bot {
     async fn run_command(self, data: Value, deferred: Deferred) {
         let sub = data["data"]["options"][0].clone();
         let name = sub["name"].as_str().unwrap_or_default().to_string();
-        let command = self
-            .state()
-            .commands
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|c| c.spec.name == name)
-            .cloned();
+        let command = self.state().commands.lock().unwrap().iter().find(|c| c.spec.name == name).cloned();
         let cx = Cmd::new(self, data, deferred);
         let Some(command) = command else {
             let _ = cx.reply_private("このコマンドは使えません").await;

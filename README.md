@@ -1,0 +1,69 @@
+# nekocord
+
+Discord bot 用の Rust ライブラリ。Discord に接続する部分(ホスト)と bot の処理を、同じプロセスにも別プロセスにも置ける。
+土台は twilight 0.17 と songbird 0.6、サービス間の通信は [nekobus](https://github.com/Nekozuki0509/nekobus)。
+
+crates.io には公開しない。
+
+## 使い方
+
+```toml
+[dependencies]
+nekocord = { git = "https://github.com/Nekozuki0509/nekocord" }
+anyhow = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust
+use nekocord::{nekobus::Service, *};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let mut service = Service::local("main");            // NATS なし
+    // let mut service = Service::nats("main", url).await?;
+    service.add(Discord::host(std::env::var("DISCORD_TOKEN")?).message_content());
+
+    BOT.on(|m: MessageCreate| async move {
+        if m.content == "ping" {
+            m.reply("pong").await?;
+        }
+        anyhow::Ok(())
+    })
+    .exclude_bots();
+    BOT.command("hello", "あいさつ").handle(hello);      // /main hello
+
+    service.add(BOT);                                    // 登録はこの行より前に書く
+    service.run().await
+}
+
+async fn hello(cx: Cmd) -> anyhow::Result<()> {
+    cx.reply("こんにちは").await?;
+    Ok(())
+}
+```
+
+書き方の全体は [examples/tour.rs](examples/tour.rs) にまとめてある。
+
+## 分けて動かす
+
+| プロセス | Service | 載せるもの |
+|---|---|---|
+| Discord に接続する(1つだけ) | `Service::nats("discord", url)` | `Discord::host(token)` |
+| bot の処理(いくつでも) | `Service::nats("minecraft", url)` | `BOT` |
+
+コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `BOT.named("sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
+
+## ビルドと実行に必要なもの
+
+- 音声(`voice` フィーチャー、既定で有効)は、ビルドに libopus か cmake が必要
+- YouTube などの再生は、ホストのマシンに `yt-dlp` が必要
+- 音声が不要なら `default-features = false`(`Discord::host` を使わないプロセスはこれでよい)
+
+## 注意
+
+- NATS 経由の1回の送信は標準で 1MB まで(添付ファイルや `play_bytes` を含む)
+- NATS に接続できれば bot を操作できるので、localhost に限るか認証を設定する
+- `choose!` などの待ち受けはメモリ上にあるので、再起動すると失われる。同じサービスは1つだけ動かす
+- ホストは作業ディレクトリに `.nekocord-durable` を作る(取りこぼせないイベントの一覧)
+
+設計から決めた細部は [DECISIONS.md](DECISIONS.md)、実機での確認は [VERIFY.md](VERIFY.md)。

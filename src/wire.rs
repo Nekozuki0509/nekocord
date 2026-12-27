@@ -54,7 +54,9 @@ pub struct InteractionCall {
 pub enum Deferred {
     None,
     /// 「考え中」を出した
-    Reply { private: bool },
+    Reply {
+        private: bool,
+    },
     /// 元のメッセージを後で更新する
     Update,
 }

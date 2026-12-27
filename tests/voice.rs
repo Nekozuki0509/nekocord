@@ -52,10 +52,19 @@ async fn presence_members_and_voice() {
     // 参加: Gateway に op 4 を送り、返事がなければ失敗する
     let join = tokio::spawn(async move { guild.voice().join(20u64).timeout(Duration::from_secs(30)).await });
     let d = command(&mut mock, 4).await;
-    assert_eq!(d["channel_id"].as_str().map(str::to_string).or_else(|| d["channel_id"].as_u64().map(|v| v.to_string())), Some("20".into()));
-    mock.event("VOICE_STATE_UPDATE", json!({"guild_id": "10", "channel_id": "20", "user_id": "1",
+    assert_eq!(
+        d["channel_id"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| d["channel_id"].as_u64().map(|v| v.to_string())),
+        Some("20".into())
+    );
+    mock.event(
+        "VOICE_STATE_UPDATE",
+        json!({"guild_id": "10", "channel_id": "20", "user_id": "1",
         "session_id": "vs", "deaf": false, "mute": false, "self_deaf": false, "self_mute": false,
-        "self_video": false, "suppress": false, "request_to_speak_timestamp": null}));
+        "self_video": false, "suppress": false, "request_to_speak_timestamp": null}),
+    );
     mock.event("VOICE_SERVER_UPDATE", json!({"guild_id": "10", "token": "v", "endpoint": "127.0.0.1:1"}));
     let result = join.await.unwrap();
     assert!(result.is_err(), "偽の音声サーバーには接続できない: {result:?}");

@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Attachment, Bot, Channel, ChannelId, ChannelKind, Cmd, GuildId, Member, Permissions, Role,
-    RoleId, User, UserId,
+    Attachment, Bot, Channel, ChannelId, ChannelKind, Cmd, GuildId, Member, Permissions, Role, RoleId, User,
+    UserId,
     guard::Guard,
     model::{Bind, Model},
 };
@@ -65,9 +65,8 @@ impl From<String> for Choice<String> {
     }
 }
 
-type AutoFn = Arc<
-    dyn Fn(Autocomplete) -> BoxFuture<'static, anyhow::Result<Vec<(String, Value)>>> + Send + Sync,
->;
+type AutoFn =
+    Arc<dyn Fn(Autocomplete) -> BoxFuture<'static, anyhow::Result<Vec<(String, Value)>>> + Send + Sync>;
 
 /// 引数の型と条件。`Type::STRING.optional()` のように使う。
 #[derive(Clone)]
@@ -188,8 +187,7 @@ impl ArgType {
             }
         }
         if !self.choices.is_empty() {
-            option["choices"] =
-                self.choices.iter().map(|(n, v)| json!({"name": n, "value": v})).collect();
+            option["choices"] = self.choices.iter().map(|(n, v)| json!({"name": n, "value": v})).collect();
         }
         if !self.kinds.is_empty() {
             option["channel_types"] = self.kinds.iter().map(|k| u8::from(*k)).collect::<Vec<_>>().into();
@@ -212,17 +210,10 @@ fn required(value: Option<&Value>) -> anyhow::Result<&Value> {
 }
 
 fn id(value: Option<&Value>) -> anyhow::Result<u64> {
-    required(value)?
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("IDではありません"))
+    required(value)?.as_str().and_then(|s| s.parse().ok()).ok_or_else(|| anyhow::anyhow!("IDではありません"))
 }
 
-fn resolved<T: serde::de::DeserializeOwned + Model>(
-    cx: &Cmd,
-    table: &str,
-    id: u64,
-) -> anyhow::Result<T> {
+fn resolved<T: serde::de::DeserializeOwned + Model>(cx: &Cmd, table: &str, id: u64) -> anyhow::Result<T> {
     let value = cx.data["data"]["resolved"][table][id.to_string()].clone();
     let mut model: T = serde_json::from_value(value)?;
     model.bind(Bind { bot: cx.bot, guild: cx.guild_id });
@@ -497,10 +488,7 @@ impl CommandBuilder {
             self.args.len()
         );
         for (is_option, (arg, _, ty)) in optional.iter().zip(&self.args) {
-            assert!(
-                *is_option != ty.required,
-                "{name}.{arg}: 省略可能な引数だけを Option で受ける"
-            );
+            assert!(*is_option != ty.required, "{name}.{arg}: 省略可能な引数だけを Option で受ける");
         }
         self.spec.options =
             Value::Array(self.args.iter().map(|(n, d, t)| t.json(n, d)).collect()).to_string();
