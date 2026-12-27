@@ -91,6 +91,10 @@ impl Mock {
         timeout(Duration::from_secs(10), self.requests.recv()).await.expect("request").unwrap()
     }
 
+    pub async fn try_request(&mut self) -> Option<Request> {
+        timeout(Duration::from_millis(500), self.requests.recv()).await.ok().flatten()
+    }
+
     /// 条件に合うリクエストが来るまで読み飛ばす。
     pub async fn expect(&mut self, method: &str, path: &str) -> Request {
         loop {

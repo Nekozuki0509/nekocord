@@ -13,6 +13,13 @@ use crate::{
 
 /// メッセージを作る操作の目印。
 pub struct Send;
+/// Webhook でメッセージを作る操作の目印。
+pub struct HookSend;
+
+/// 本文や添付を付けられる操作。
+pub trait Composes {}
+impl Composes for Send {}
+impl Composes for HookSend {}
 
 /// 通知するメンションの指定。
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -46,7 +53,7 @@ impl AllowedMentions {
     }
 }
 
-impl<T: 'static> Req<T, Send> {
+impl<T: 'static, K: Composes> Req<T, K> {
     pub fn content(self, content: impl Into<String>) -> Self {
         self.set("content", content.into())
     }
@@ -109,6 +116,9 @@ impl<T: 'static> Req<T, Send> {
         self.set("allowed_mentions", json!({"parse": ["users", "roles", "everyone"], "replied_user": false}))
     }
 
+}
+
+impl<T: 'static> Req<T, Send> {
     /// ボタンや選択メニューを使える人(`choose!` などで使う)。
     pub fn include_users<I: Into<UserId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
         self.allow = std::mem::take(&mut self.allow).include_users(ids);

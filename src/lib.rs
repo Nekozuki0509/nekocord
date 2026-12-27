@@ -12,14 +12,20 @@ mod host;
 mod id;
 mod model;
 mod module;
+mod page;
 mod req;
 mod respond;
 mod send;
 mod ui;
+mod util;
 pub mod voice;
 pub mod wire;
 
+pub use api::*;
 pub use bot::{BOT, Bot};
+pub use page::Paged;
+pub use util::{Timestamp, days, hours, mins, secs};
+pub use wire::Method;
 pub use command::{
     ArgType, Autocomplete, Choice, CommandBuilder, CommandHandler, FromArg, IntoChoice,
     Mentionable, Type,
@@ -32,7 +38,7 @@ pub use id::*;
 pub use model::*;
 pub use req::{OptStr, Queued, Req};
 pub use respond::Cmd;
-pub use send::{AllowedMentions, Send as Sending};
+pub use send::{AllowedMentions, Composes, HookSend, Send as Sending};
 pub use twilight_gateway::Intents;
 pub use ui::*;
 

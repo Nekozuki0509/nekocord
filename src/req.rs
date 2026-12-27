@@ -44,6 +44,8 @@ pub struct Req<T, K = ()> {
     /// ボタンなどを押せる人
     pub(crate) allow: Guard,
     pub(crate) kind: PhantomData<fn() -> K>,
+    /// 組み立ての時点で分かった誤り
+    pub(crate) invalid: Option<ApiError>,
 }
 
 pub(crate) fn parse_json<T: DeserializeOwned>(json: &str) -> Result<T, ApiError> {
@@ -68,6 +70,7 @@ impl<T: 'static, K> Req<T, K> {
             dest: Dest::Direct,
             allow: Guard::new(),
             kind: PhantomData,
+            invalid: None,
         }
     }
 
@@ -92,13 +95,6 @@ impl<T: 'static, K> Req<T, K> {
         let value = serde_json::to_value(value).unwrap_or(Value::Null);
         self.body.insert(key.to_string(), value);
         self
-    }
-
-    pub(crate) fn set_some(self, key: &str, value: Option<impl Serialize>) -> Self {
-        match value {
-            Some(v) => self.set(key, v),
-            None => self,
-        }
     }
 
     pub(crate) fn query(mut self, key: &'static str, value: impl ToString) -> Self {
@@ -128,7 +124,7 @@ impl<T: 'static, K> Req<T, K> {
         }
     }
 
-    pub(crate) fn action(&self) -> Action {
+    pub(crate) fn to_action(&self) -> Action {
         Action::Http(HttpRequest {
             method: self.method,
             path: self.full_path(),
@@ -140,6 +136,9 @@ impl<T: 'static, K> Req<T, K> {
     }
 
     pub(crate) async fn run(self) -> Result<T, ApiError> {
+        if let Some(e) = self.invalid {
+            return Err(e);
+        }
         if !matches!(self.dest, Dest::Direct) {
             return crate::respond::send_reply(self).await;
         }
@@ -147,7 +146,7 @@ impl<T: 'static, K> Req<T, K> {
     }
 
     pub(crate) async fn run_direct(self) -> Result<T, ApiError> {
-        let json = self.bot.perform(self.action(), self.timeout).await?;
+        let json = self.bot.perform(self.to_action(), self.timeout).await?;
         (self.parse)(&json)
     }
 }
@@ -175,7 +174,10 @@ impl<T: 'static, K: 'static> IntoFuture for Queued<T, K> {
             if !matches!(req.dest, Dest::Direct) {
                 return Err(ApiError::Invalid("interaction への返信は queued にできません".into()));
             }
-            req.bot.enqueue(req.action()).await
+            if let Some(e) = req.invalid {
+                return Err(e);
+            }
+            req.bot.enqueue(req.to_action()).await
         }
         .boxed()
     }

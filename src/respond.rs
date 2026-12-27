@@ -70,7 +70,7 @@ pub(crate) async fn send_reply<T: 'static, K>(mut req: Req<T, K>) -> Result<T, A
             req.query = vec![("with_response", "true".into())];
             req.body.insert("type".into(), json!(7));
             req.body.insert("data".into(), data);
-            let json = req.bot.perform(req.action(), req.timeout).await?;
+            let json = req.bot.perform(req.to_action(), req.timeout).await?;
             let value: Value = crate::req::parse_json(&json)?;
             return (req.parse)(&value["resource"]["message"].to_string());
         }
@@ -90,7 +90,7 @@ pub(crate) async fn send_reply<T: 'static, K>(mut req: Req<T, K>) -> Result<T, A
             let data = Value::Object(std::mem::take(&mut req.body));
             req.body.insert("type".into(), json!(4));
             req.body.insert("data".into(), data);
-            let json = req.bot.perform(req.action(), req.timeout).await?;
+            let json = req.bot.perform(req.to_action(), req.timeout).await?;
             let value: Value = crate::req::parse_json(&json)?;
             (req.parse)(&value["resource"]["message"].to_string())
         }
