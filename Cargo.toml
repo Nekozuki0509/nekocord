@@ -1,0 +1,22 @@
+[package]
+name = "nekocord"
+version = "0.1.0"
+edition = "2024"
+description = "nekobus の上で動く Discord ライブラリ"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+futures = "0.3"
+nekobus = { git = "https://github.com/Nekozuki0509/nekobus" }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "fs"] }
+twilight-gateway = { version = "0.17.1", default-features = false, features = ["rustls-platform-verifier", "twilight-http"] }
+twilight-http = "0.17.1"
+
+[dev-dependencies]
+tokio-tungstenite = "0.28"
+futures = "0.3"

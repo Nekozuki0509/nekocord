@@ -1,0 +1,564 @@
+//! Discord に接続する部品。トークンを持つのはこのプロセスだけ。
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures::StreamExt;
+use nekobus::{Ctx, Module, Service};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
+use tokio::sync::OnceCell;
+use twilight_gateway::{ConfigBuilder, Intents, Message, MessageSender, Shard, ShardId};
+use twilight_http::{
+    Client,
+    error::ErrorType,
+    request::{Form, Method as HttpMethod, RequestBuilder},
+};
+
+use crate::{
+    ApiError, Bot, ChannelId, GuildId, Permissions, RoleId, Scope, UserId,
+    command::CommandSpec,
+    module::Registration,
+    respond::EPHEMERAL,
+    wire::{Action, ActionReply, Deferred, FilePart, HttpRequest, InteractionCall, Method},
+};
+
+pub struct Discord;
+
+impl Discord {
+    /// Discord に接続する部品。`service.add(Discord::host(token))`
+    pub fn host(token: impl Into<String>) -> Host {
+        Host {
+            token: token.into(),
+            bot: crate::BOT,
+            intents: Intents::all()
+                - (Intents::GUILD_MEMBERS | Intents::GUILD_PRESENCES | Intents::MESSAGE_CONTENT),
+            api_proxy: None,
+            gateway_url: None,
+        }
+    }
+}
+
+pub struct Host {
+    token: String,
+    bot: Bot,
+    intents: Intents,
+    api_proxy: Option<String>,
+    gateway_url: Option<String>,
+}
+
+impl Host {
+    /// 2つ目以降のbot。`BOT.named(name)` に対応する。
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.bot = self.bot.named(name);
+        self
+    }
+
+    /// 受け取るイベントの種類を指定する。
+    pub fn intents(mut self, intents: Intents) -> Self {
+        self.intents = intents;
+        self
+    }
+
+    /// メンバーの出入り(Developer Portal でも有効にする)。
+    pub fn members(mut self) -> Self {
+        self.intents |= Intents::GUILD_MEMBERS;
+        self
+    }
+
+    /// プレゼンス(Developer Portal でも有効にする)。
+    pub fn presences(mut self) -> Self {
+        self.intents |= Intents::GUILD_PRESENCES;
+        self
+    }
+
+    /// メッセージの本文(Developer Portal でも有効にする)。
+    pub fn message_content(mut self) -> Self {
+        self.intents |= Intents::MESSAGE_CONTENT;
+        self
+    }
+
+    /// REST API の接続先を差し替える(テストやプロキシ用。`host:port`、HTTP)。
+    pub fn api_proxy(mut self, address: impl Into<String>) -> Self {
+        self.api_proxy = Some(address.into());
+        self
+    }
+
+    /// Gateway の接続先を差し替える(テスト用)。
+    pub fn gateway_url(mut self, url: impl Into<String>) -> Self {
+        self.gateway_url = Some(url.into());
+        self
+    }
+}
+
+struct Shared {
+    bot: Bot,
+    http: Client,
+    app_id: OnceCell<u64>,
+    regs: Mutex<HashMap<String, Registration>>,
+    durable: Mutex<HashSet<String>>,
+    sender: Mutex<Option<MessageSender>>,
+    /// 登録済みの内容(同じなら送り直さない)
+    uploaded: tokio::sync::Mutex<HashMap<(String, Option<GuildId>), String>>,
+}
+
+impl Module for Host {
+    fn install(self, service: &mut Service) {
+        let bot = self.bot;
+        let state = bot.state();
+        let _ = state.hosted.set(service.name().to_string());
+        let _ = state.ctx.set(service.ctx());
+
+        let mut builder = Client::builder().token(self.token.clone()).timeout(Duration::from_secs(30));
+        if let Some(proxy) = &self.api_proxy {
+            builder = builder.proxy(proxy.clone(), true).ratelimiter(None);
+        }
+        let shared = Arc::new(Shared {
+            bot,
+            http: builder.build(),
+            app_id: OnceCell::new(),
+            regs: Mutex::default(),
+            durable: Mutex::new(load_durable(bot)),
+            sender: Mutex::new(None),
+            uploaded: Default::default(),
+        });
+
+        let s = shared.clone();
+        service.handle(&bot.op("action"), move |_, action: Action| {
+            let s = s.clone();
+            async move {
+                let reply: ActionReply = s.execute(action).await;
+                Ok(reply)
+            }
+        });
+        let s = shared.clone();
+        service.handle_job(&bot.op("job"), move |_, action: Action| {
+            let s = s.clone();
+            async move {
+                match s.execute(action).await {
+                    Ok(_) => Ok(()),
+                    // 通信の失敗だけ再試行する(他は繰り返すと二重実行になる)
+                    Err(e @ ApiError::Transport(_)) => Err(e.into()),
+                    Err(e) => {
+                        eprintln!("queued の操作に失敗: {e}");
+                        Ok(())
+                    }
+                }
+            }
+        });
+        let s = shared.clone();
+        service.handle(&bot.op("register"), move |_, registration: Registration| {
+            let s = s.clone();
+            async move { Ok(s.register(registration).await.map_err(|e| e.to_string())) }
+        });
+        // 専用プロセスの場合は queued の順番を保つ
+        if service.name() == "discord" || service.name().starts_with("discord-") {
+            service.ordered_jobs();
+        }
+
+        let (token, intents, gateway_url) = (self.token, self.intents, self.gateway_url);
+        service.spawn(move |ctx| async move {
+            let mut config = ConfigBuilder::new(token, intents);
+            if let Some(url) = gateway_url {
+                config = config.proxy_url(url);
+            }
+            let mut shard = Shard::with_config(ShardId::ONE, config.build());
+            *shared.sender.lock().unwrap() = Some(shard.sender());
+            while let Some(item) = shard.next().await {
+                match item {
+                    Ok(Message::Text(text)) => shared.clone().receive(&ctx, &text).await,
+                    Ok(Message::Close(frame)) => eprintln!("Gateway が切断されました: {frame:?}"),
+                    Err(e) => eprintln!("Gateway の受信に失敗: {e}"),
+                }
+            }
+            anyhow::bail!("Gateway への接続が終了しました(トークンと特権 Intent を確認してください)")
+        });
+    }
+}
+
+fn durable_file(bot: Bot) -> String {
+    format!(".nekocord-durable{}{}", if bot.name().is_empty() { "" } else { "-" }, bot.name())
+}
+
+fn load_durable(bot: Bot) -> HashSet<String> {
+    std::fs::read_to_string(durable_file(bot))
+        .map(|s| s.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+struct Envelope<'a> {
+    op: u8,
+    t: Option<String>,
+    #[serde(borrow)]
+    d: Option<&'a RawValue>,
+}
+
+fn method(m: Method) -> HttpMethod {
+    match m {
+        Method::Get => HttpMethod::Get,
+        Method::Post => HttpMethod::Post,
+        Method::Put => HttpMethod::Put,
+        Method::Patch => HttpMethod::Patch,
+        Method::Delete => HttpMethod::Delete,
+    }
+}
+
+fn form(body: Option<&str>, files: &[FilePart], fields: bool) -> Result<Form, ApiError> {
+    let mut form = Form::new();
+    if let Some(body) = body {
+        if fields {
+            let map: serde_json::Map<String, Value> =
+                serde_json::from_str(body).map_err(|e| ApiError::Invalid(e.to_string()))?;
+            for (key, value) in map {
+                let text = match value {
+                    Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                form = form.part(key.as_bytes(), text.as_bytes());
+            }
+        } else {
+            form = form.json_part(b"payload_json", body.as_bytes());
+        }
+    }
+    for (i, file) in files.iter().enumerate() {
+        let name = file.name.replace(['"', '\r', '\n'], "_");
+        let field = if fields { "file".to_string() } else { format!("files[{i}]") };
+        form = form.file_part(field.as_bytes(), name.as_bytes(), &file.data);
+    }
+    Ok(form)
+}
+
+fn http_error(e: twilight_http::Error) -> ApiError {
+    match e.kind() {
+        ErrorType::Response { status, body, .. } => {
+            let value: Value = serde_json::from_slice(body).unwrap_or_default();
+            let mut message = value["message"].as_str().unwrap_or_default().to_string();
+            if !value["errors"].is_null() {
+                message = format!("{message} {}", value["errors"]);
+            }
+            ApiError::Api {
+                status: status.get(),
+                code: value["code"].as_u64().unwrap_or(0),
+                message,
+            }
+        }
+        ErrorType::Unauthorized => {
+            ApiError::Api { status: 401, code: 0, message: "トークンが無効です".into() }
+        }
+        ErrorType::RequestTimedOut => ApiError::Timeout,
+        _ => ApiError::Transport(e.to_string()),
+    }
+}
+
+impl Shared {
+    async fn raw(&self, request: HttpRequest) -> ActionReply {
+        let mut builder = RequestBuilder::raw(method(request.method), request.path);
+        if !request.files.is_empty() {
+            builder = builder.form(form(request.body.as_deref(), &request.files, request.form_fields)?);
+        } else if let Some(body) = request.body {
+            builder = builder.body(body.into_bytes());
+        }
+        if let Some(reason) = &request.reason {
+            let encoded = utf8_percent_encode(reason, NON_ALPHANUMERIC).to_string();
+            let value = encoded.parse().map_err(|_| ApiError::Invalid("reason".into()))?;
+            let name = "x-audit-log-reason"
+                .parse()
+                .map_err(|_| ApiError::Invalid("reason".into()))?;
+            builder = builder.headers([(name, value)].into_iter());
+        }
+        let request = builder.build().map_err(http_error)?;
+        let response = self.http.request::<()>(request).await.map_err(http_error)?;
+        let bytes = response.bytes().await.map_err(|e| ApiError::Transport(e.to_string()))?;
+        String::from_utf8(bytes).map_err(|e| ApiError::Transport(e.to_string()))
+    }
+
+    async fn call(&self, method: Method, path: String, body: Option<Value>) -> ActionReply {
+        self.raw(HttpRequest {
+            method,
+            path,
+            body: body.map(|v| v.to_string()),
+            files: Vec::new(),
+            form_fields: false,
+            reason: None,
+        })
+        .await
+    }
+
+    async fn app_id(&self) -> Result<u64, ApiError> {
+        self.app_id
+            .get_or_try_init(|| async {
+                let json = self.call(Method::Get, "oauth2/applications/@me".into(), None).await?;
+                let value: Value = crate::req::parse_json(&json)?;
+                value["id"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| ApiError::Transport("アプリの情報を取得できません".into()))
+            })
+            .await
+            .copied()
+    }
+
+    async fn execute(&self, action: Action) -> ActionReply {
+        match action {
+            Action::Http(mut request) => {
+                if request.path.contains("{app}") {
+                    let id = self.app_id().await?.to_string();
+                    request.path = request.path.replace("{app}", &id);
+                }
+                self.raw(request).await
+            }
+            Action::Gateway(payload) => {
+                let sender = self.sender.lock().unwrap().clone();
+                sender
+                    .ok_or_else(|| ApiError::Transport("Gateway に接続していません".into()))?
+                    .send(payload)
+                    .map_err(|e| ApiError::Transport(e.to_string()))?;
+                Ok(String::new())
+            }
+            Action::Voice(op) => match op {},
+        }
+    }
+
+    async fn register(&self, registration: Registration) -> Result<(), ApiError> {
+        let service = registration.service.clone();
+        if !registration.durable.is_empty() {
+            let text = {
+                let mut durable = self.durable.lock().unwrap();
+                let before = durable.len();
+                durable.extend(registration.durable.iter().cloned());
+                (durable.len() != before)
+                    .then(|| durable.iter().cloned().collect::<Vec<_>>().join("\n"))
+            };
+            if let Some(text) = text
+                && let Err(e) = std::fs::write(durable_file(self.bot), text)
+            {
+                eprintln!("取りこぼせないイベントの一覧を保存できません: {e}");
+            }
+        }
+        let commands = registration.commands.clone();
+        self.regs.lock().unwrap().insert(service.clone(), registration);
+        if commands.is_empty() {
+            return Ok(());
+        }
+
+        let mut scopes: BTreeMap<Option<GuildId>, Vec<CommandSpec>> = BTreeMap::new();
+        for command in commands {
+            scopes.entry(command.guild).or_default().push(command);
+        }
+        let app = self.app_id().await?;
+        for (guild, commands) in scopes {
+            let body = command_body(&service, &commands)?;
+            let text = body.to_string();
+            let mut uploaded = self.uploaded.lock().await;
+            if uploaded.get(&(service.clone(), guild)) == Some(&text) {
+                continue;
+            }
+            let path = match guild {
+                Some(g) => format!("applications/{app}/guilds/{g}/commands"),
+                None => format!("applications/{app}/commands"),
+            };
+            // 同じ名前のコマンドだけを作成か上書きする
+            self.call(Method::Post, path, Some(body)).await?;
+            uploaded.insert((service.clone(), guild), text);
+        }
+        Ok(())
+    }
+
+    async fn receive(self: Arc<Self>, ctx: &Ctx, text: &str) {
+        let Ok(envelope) = serde_json::from_str::<Envelope>(text) else { return };
+        let (0, Some(kind), Some(data)) = (envelope.op, envelope.t, envelope.d) else { return };
+        let data = data.get().to_string();
+
+        if kind == "INTERACTION_CREATE" {
+            let shared = self.clone();
+            let ctx = ctx.clone();
+            let data = data.clone();
+            tokio::spawn(async move {
+                if let Err(e) = shared.interaction(&ctx, data).await {
+                    eprintln!("interaction の処理に失敗: {e}");
+                }
+            });
+        }
+
+        let topic = self.bot.op(&format!("ev.{kind}"));
+        if let Err(e) = ctx.emit(&topic, &data).await {
+            eprintln!("イベント {kind} を配れません: {e}");
+        }
+        let durable = self.durable.lock().unwrap().contains(&kind);
+        if durable && let Err(e) = ctx.emit_durable(&topic, &data).await {
+            eprintln!("イベント {kind} を保存できません: {e}");
+        }
+    }
+
+    async fn interaction(&self, ctx: &Ctx, json: String) -> Result<(), ApiError> {
+        let data: Value = crate::req::parse_json(&json)?;
+        let id = data["id"].as_str().unwrap_or_default().to_string();
+        let token = data["token"].as_str().unwrap_or_default().to_string();
+        let callback = format!("interactions/{id}/{token}/callback");
+        let notice = |text: &str| {
+            json!({"type": 4, "data": {"content": text, "flags": EPHEMERAL}})
+        };
+
+        match data["type"].as_u64() {
+            // コマンド
+            Some(2) => {
+                let service = data["data"]["name"].as_str().unwrap_or_default().to_string();
+                let sub = data["data"]["options"][0]["name"].as_str().unwrap_or_default();
+                let spec = self
+                    .regs
+                    .lock()
+                    .unwrap()
+                    .get(&service)
+                    .and_then(|r| r.commands.iter().find(|c| c.name == sub).cloned());
+                let Some(spec) = spec else {
+                    self.call(Method::Post, callback, Some(notice("停止中です"))).await?;
+                    return Ok(());
+                };
+                if let Some(text) = rejection(&spec, &data) {
+                    self.call(Method::Post, callback, Some(notice(text))).await?;
+                    return Ok(());
+                }
+                let deferred = if spec.no_defer {
+                    Deferred::None
+                } else {
+                    let flags = if spec.private { EPHEMERAL } else { 0 };
+                    let body = json!({"type": 5, "data": {"flags": flags}});
+                    self.call(Method::Post, callback.clone(), Some(body)).await?;
+                    Deferred::Reply { private: spec.private }
+                };
+                self.forward(ctx, &service, json, deferred, &data, &callback).await
+            }
+            // ボタン、選択メニュー、モーダル: custom_id は `サービス名:種類:…`
+            Some(kind @ (3 | 5)) => {
+                let custom = data["data"]["custom_id"].as_str().unwrap_or_default();
+                let mut parts = custom.splitn(3, ':');
+                let (Some(service), Some(flags), Some(_)) = (parts.next(), parts.next(), parts.next())
+                else {
+                    return Ok(());
+                };
+                let service = service.to_string();
+                let deferred = if kind == 3 && flags.ends_with('m') {
+                    Deferred::None
+                } else if kind == 3 || data["message"].is_object() {
+                    self.call(Method::Post, callback.clone(), Some(json!({"type": 6}))).await?;
+                    Deferred::Update
+                } else {
+                    self.call(Method::Post, callback.clone(), Some(json!({"type": 5}))).await?;
+                    Deferred::Reply { private: false }
+                };
+                self.forward(ctx, &service, json, deferred, &data, &callback).await
+            }
+            // 入力補完
+            Some(4) => {
+                let service = data["data"]["name"].as_str().unwrap_or_default().to_string();
+                let choices: Vec<(String, String)> = ctx
+                    .call_timeout(&service, &self.bot.op("autocomplete"), &json, Duration::from_millis(2500))
+                    .await
+                    .unwrap_or_default();
+                let choices: Vec<Value> = choices
+                    .into_iter()
+                    .map(|(name, value)| {
+                        json!({"name": name, "value": serde_json::from_str::<Value>(&value).unwrap_or_default()})
+                    })
+                    .collect();
+                let body = json!({"type": 8, "data": {"choices": choices}});
+                self.call(Method::Post, callback, Some(body)).await.map(drop)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn forward(
+        &self,
+        ctx: &Ctx,
+        service: &str,
+        json: String,
+        deferred: Deferred,
+        data: &Value,
+        callback: &str,
+    ) -> Result<(), ApiError> {
+        let call = InteractionCall { json, deferred };
+        let result: Result<(), _> = ctx
+            .call_timeout(service, &self.bot.op("interaction"), &call, Duration::from_secs(3))
+            .await;
+        let Err(e) = result else { return Ok(()) };
+        eprintln!("{service} に届きません: {e}");
+        let app = data["application_id"].as_str().unwrap_or_default();
+        let token = data["token"].as_str().unwrap_or_default();
+        let followup = format!("webhooks/{app}/{token}");
+        let body = json!({"content": "停止中です", "flags": EPHEMERAL});
+        match deferred {
+            Deferred::None => {
+                let body = json!({"type": 4, "data": body});
+                self.call(Method::Post, callback.to_string(), Some(body)).await
+            }
+            Deferred::Reply { .. } => {
+                self.call(Method::Patch, format!("{followup}/messages/@original"), Some(body)).await
+            }
+            Deferred::Update => self.call(Method::Post, followup, Some(body)).await,
+        }
+        .map(drop)
+    }
+}
+
+/// コマンドを使えない場合の理由。
+fn rejection(spec: &CommandSpec, data: &Value) -> Option<&'static str> {
+    let id = |v: &Value| v.as_str().and_then(|s| s.parse::<u64>().ok());
+    let member = &data["member"];
+    let in_guild = member.is_object();
+    if !in_guild && !spec.allow_dm {
+        return Some("サーバー内で使ってください");
+    }
+    if let Some(needed) = spec.permission
+        && in_guild
+    {
+        let have = Permissions(id(&member["permissions"]).unwrap_or(0));
+        if !have.contains(Permissions::ADMINISTRATOR) && !have.contains(Permissions(needed)) {
+            return Some("権限がありません");
+        }
+    }
+    let user = if in_guild { &member["user"] } else { &data["user"] };
+    let scope = Scope {
+        user: id(&user["id"]).map(UserId),
+        roles: member["roles"]
+            .as_array()
+            .map(|a| a.iter().filter_map(&id).map(RoleId).collect())
+            .unwrap_or_default(),
+        channel: id(&data["channel_id"]).map(ChannelId),
+        category: id(&data["channel"]["parent_id"]).map(ChannelId),
+        is_bot: false,
+    };
+    (!spec.guard.allows(&scope)).then_some("このコマンドは使えません")
+}
+
+/// `/サービス名` の下にサブコマンドを並べる。
+fn command_body(service: &str, commands: &[CommandSpec]) -> Result<Value, ApiError> {
+    let options = commands
+        .iter()
+        .map(|c| {
+            let args: Value = crate::req::parse_json(&c.options)?;
+            Ok(json!({"type": 1, "name": c.name, "description": c.description, "options": args}))
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    // Discord の権限設定はコマンド全体にしか付かないので、全部に必要な権限だけを付ける
+    let permission = commands
+        .iter()
+        .map(|c| c.permission)
+        .collect::<Option<Vec<_>>>()
+        .map(|all| all.into_iter().fold(u64::MAX, |a, b| a & b))
+        .filter(|p| *p != 0);
+    let dm = commands.iter().any(|c| c.allow_dm);
+    Ok(json!({
+        "type": 1,
+        "name": service,
+        "description": format!("{service} のコマンド"),
+        "options": options,
+        "default_member_permissions": permission.map(|p| p.to_string()),
+        "contexts": if dm { vec![0, 1] } else { vec![0] },
+    }))
+}
