@@ -57,3 +57,47 @@ async fn split_over_nats() {
     // ジョブの完了を返す前に終了すると、次の実行で再配送を待つことになる
     tokio::time::sleep(Duration::from_millis(500)).await;
 }
+
+async fn keep_host(project: &str, url: &str, mock: &Mock) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+    let mut host = Service::nats(project, "discord-keep", url).await.unwrap();
+    host.add(Discord::host("t").named("keep").api_proxy(&mock.http).gateway_url(&mock.gateway));
+    tokio::spawn(host.run())
+}
+
+async fn keep_app(project: &str, url: &str) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+    let mut app = Service::nats(project, "app-keep", url).await.unwrap();
+    app.add(BOT.named("keep"));
+    tokio::spawn(app.run())
+}
+
+/// ホストが、処理側の止まっている間に再起動しても、取りこぼせないイベントは残る。
+#[tokio::test(flavor = "multi_thread")]
+async fn durable_events_survive_restarts() {
+    let Ok(url) = std::env::var("NEKOCORD_TEST_NATS") else { return };
+    let mut mock = Mock::start().await;
+    let bot = BOT.named("keep");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    bot.on_durable(move |m: MessageCreate| {
+        let tx = tx.clone();
+        async move { tx.send(m.content.clone()) }
+    });
+    let project = format!("keep-{}", std::process::id());
+    let host = keep_host(&project, &url, &mock).await;
+    let app = keep_app(&project, &url).await;
+    mock.connected().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    mock.event("MESSAGE_CREATE", common::message(1, 5, "起動中"));
+    let got = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(got.unwrap(), "起動中");
+
+    app.abort();
+    host.abort();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    keep_host(&project, &url, &mock).await;
+    mock.connected().await;
+    mock.event("MESSAGE_CREATE", common::message(2, 5, "停止中"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    keep_app(&project, &url).await;
+    let got = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap();
+    assert_eq!(got.unwrap(), "停止中");
+}

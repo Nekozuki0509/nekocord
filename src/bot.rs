@@ -54,7 +54,7 @@ pub(crate) const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) struct BotState {
     pub ctx: OnceLock<Ctx>,
     /// このプロセスにホストがある場合の、サービス名
-    pub hosted: OnceLock<String>,
+    pub hosted: Mutex<Option<String>>,
     pub events: Mutex<Vec<EventReg>>,
     pub commands: Mutex<Vec<CommandDef>>,
     pub on_error: Mutex<Option<ErrorHandler>>,
@@ -90,22 +90,25 @@ impl Bot {
         STATES.lock().unwrap().entry(self.name).or_default().clone()
     }
 
-    pub(crate) fn name(self) -> &'static str {
-        self.name
-    }
-
     /// nekobus の op / topic 名。
     pub(crate) fn op(self, what: &str) -> String {
         if self.name.is_empty() { format!("discord.{what}") } else { format!("discord.{}.{what}", self.name) }
     }
 
+    /// Discord に接続しているサービスの名前を変える。既定は `discord`(2つ目以降は `discord-名前`)。
+    /// `service.add(BOT)` より前に呼ぶ。
+    pub fn hosted_by(self, service: &str) -> Bot {
+        *self.state().hosted.lock().unwrap() = Some(service.to_string());
+        self
+    }
+
+    pub(crate) fn default_host(self) -> String {
+        if self.name.is_empty() { "discord".into() } else { format!("discord-{}", self.name) }
+    }
+
     /// Discord に接続しているサービスの名前。
     pub(crate) fn host_service(self) -> String {
-        match self.state().hosted.get() {
-            Some(name) => name.clone(),
-            None if self.name.is_empty() => "discord".to_string(),
-            None => format!("discord-{}", self.name),
-        }
+        self.state().hosted.lock().unwrap().clone().unwrap_or_else(|| self.default_host())
     }
 
     pub(crate) fn ctx(self) -> Result<Ctx, ApiError> {

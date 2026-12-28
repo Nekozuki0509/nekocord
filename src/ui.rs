@@ -22,7 +22,7 @@ use tokio::{
 use crate::{
     ApiError, Bot, ChannelId, ChannelRef, Cmd, Event, GuildId, HandlerError, Member, Message, MessageCreate,
     MessageRef, ReactionAdd, RoleId, Scope, Sending, User, UserId,
-    guard::Guard,
+    guard::{Allow, Guard, allow_setters, who_setters},
     model::{Bind, Model},
     req::{Dest, Req, model, unit},
     respond::Responder,
@@ -156,8 +156,8 @@ impl Embed {
         self
     }
     /// ISO 8601
-    pub fn timestamp(mut self, v: impl Into<String>) -> Self {
-        self.timestamp = Some(v.into());
+    pub fn timestamp(mut self, v: impl Into<crate::Timestamp>) -> Self {
+        self.timestamp = Some(v.into().0);
         self
     }
     pub fn footer(mut self, text: impl Into<String>) -> Self {
@@ -243,7 +243,7 @@ pub struct Press {
     pub(crate) custom_id: String,
     fields: Vec<(String, String)>,
     pub(crate) responder: Arc<Responder>,
-    /// `update_message` でボタンも消す(`choose!` の場合)
+    /// `set_message` でボタンも消す(`choose!` の場合)
     clears: Option<Arc<AtomicBool>>,
 }
 
@@ -287,7 +287,7 @@ impl Press {
         self.fields.iter().find(|(k, _)| k == id).map_or("", |(_, v)| v)
     }
 
-    fn scope(&self) -> Scope {
+    pub(crate) fn scope(&self) -> Scope {
         Scope {
             user: Some(self.user.id),
             roles: self.member.as_ref().map(|m| m.roles.clone()).unwrap_or_default(),
@@ -328,7 +328,7 @@ impl Press {
     }
 
     /// ボタンが付いているメッセージを書き換える。
-    pub fn update_message(&self, content: impl Into<String>) -> Req<Message, Sending> {
+    pub fn set_message(&self, content: impl Into<String>) -> Req<Message, Sending> {
         let req = self.update().content(content);
         match &self.clears {
             Some(cleared) => {
@@ -377,7 +377,7 @@ impl ChannelRef {
 
 pub(crate) struct Waiter {
     tx: mpsc::UnboundedSender<(Value, Deferred)>,
-    allow: Guard,
+    allow: Allow,
 }
 
 fn nonce() -> String {
@@ -403,7 +403,7 @@ struct Listen {
 }
 
 impl Listen {
-    fn new(bot: Bot, allow: Guard, timeout: Option<Duration>) -> Self {
+    fn new(bot: Bot, allow: Allow, timeout: Option<Duration>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let nonce = nonce();
         bot.state().waiters.lock().unwrap().insert(nonce.clone(), Waiter { tx, allow });
@@ -516,9 +516,9 @@ impl Drop for Buttons {
 ///
 /// ```ignore
 /// choose!(cx.reply("再起動しますか？").include_users([cx.user.id]).timeout(secs(30)), {
-///     danger("今すぐ") as press => { press.update_message("再起動します").await?; }
-///     secondary("やめる") as press => { press.update_message("やめました").await?; }
-///     timeout => { cx.edit_reply("時間切れです").await?; }
+///     danger("今すぐ") as press => { press.set_message("再起動します").await?; }
+///     secondary("やめる") as press => { press.set_message("やめました").await?; }
+///     timeout => { cx.set_reply("時間切れです").await?; }
 /// });
 /// ```
 #[macro_export]
@@ -596,12 +596,10 @@ macro_rules! __arms {
 pub struct Confirm(Req<Message, Sending>);
 
 impl Confirm {
-    pub fn include_users<I: Into<UserId>>(self, ids: impl IntoIterator<Item = I>) -> Self {
-        Self(self.0.include_users(ids))
+    fn allow_mut(&mut self) -> &mut Allow {
+        &mut self.0.allow
     }
-    pub fn include_roles<I: Into<RoleId>>(self, ids: impl IntoIterator<Item = I>) -> Self {
-        Self(self.0.include_roles(ids))
-    }
+    allow_setters!();
     pub fn timeout(self, timeout: Duration) -> Self {
         Self(self.0.timeout(timeout))
     }
@@ -643,22 +641,10 @@ pub struct Select<'a, T> {
 
 macro_rules! waiting_setters {
     () => {
-        pub fn include_users<I: Into<UserId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-            self.req = self.req.include_users(ids);
-            self
+        fn allow_mut(&mut self) -> &mut Allow {
+            &mut self.req.allow
         }
-        pub fn include_roles<I: Into<RoleId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-            self.req = self.req.include_roles(ids);
-            self
-        }
-        pub fn exclude_users<I: Into<UserId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-            self.req = self.req.exclude_users(ids);
-            self
-        }
-        pub fn exclude_roles<I: Into<RoleId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-            self.req = self.req.exclude_roles(ids);
-            self
-        }
+        allow_setters!();
         pub fn timeout(mut self, timeout: Duration) -> Self {
             self.req = self.req.timeout(timeout);
             self
@@ -770,12 +756,10 @@ async fn finish_select<'a, T>(
 pub struct SelectMany<'a, T>(Select<'a, T>);
 
 impl<'a, T> SelectMany<'a, T> {
-    pub fn include_users<I: Into<UserId>>(self, ids: impl IntoIterator<Item = I>) -> Self {
-        Self(self.0.include_users(ids))
+    fn allow_mut(&mut self) -> &mut Allow {
+        &mut self.0.req.allow
     }
-    pub fn include_roles<I: Into<RoleId>>(self, ids: impl IntoIterator<Item = I>) -> Self {
-        Self(self.0.include_roles(ids))
-    }
+    allow_setters!();
     pub fn timeout(self, timeout: Duration) -> Self {
         Self(self.0.timeout(timeout))
     }
@@ -870,7 +854,7 @@ impl IntoFuture for OpenModal {
                 ));
             }
             // 開いた本人だけが送信できるので、制限は不要
-            let mut listen = Listen::new(responder.bot, Guard::new(), timeout);
+            let mut listen = Listen::new(responder.bot, Allow::default(), timeout);
             let inputs: Vec<Value> =
                 modal.fields.iter().map(|f| json!({"type": 1, "components": [f]})).collect();
             let custom_id = listen.id(false, "modal")?;
@@ -892,20 +876,17 @@ pub struct WaitFor<E> {
     message: Option<crate::MessageId>,
     guard: Guard,
     timeout: Option<Duration>,
-    _e: std::marker::PhantomData<E>,
+    filters: Vec<Box<dyn Fn(&E) -> bool + Send + Sync>>,
 }
 
 impl<E> WaitFor<E> {
-    pub fn include_users<I: Into<UserId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-        self.guard = self.guard.include_users(ids);
-        self
+    fn guard_mut(&mut self) -> &mut Guard {
+        &mut self.guard
     }
-    pub fn include_roles<I: Into<RoleId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-        self.guard = self.guard.include_roles(ids);
-        self
-    }
-    pub fn exclude_users<I: Into<UserId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-        self.guard = self.guard.exclude_users(ids);
+    who_setters!();
+    /// 待つ条件。`include_*` などと両方を満たす必要がある。
+    pub fn filter(mut self, f: impl Fn(&E) -> bool + Send + Sync + 'static) -> Self {
+        self.filters.push(Box::new(f));
         self
     }
     pub fn timeout(mut self, timeout: Duration) -> Self {
@@ -919,7 +900,7 @@ impl<E: Event + Sync> IntoFuture for WaitFor<E> {
     type IntoFuture = BoxFuture<'static, Self::Output>;
 
     fn into_future(self) -> Self::IntoFuture {
-        let Self { bot, channel, message, mut guard, timeout, .. } = self;
+        let Self { bot, channel, message, mut guard, timeout, filters } = self;
         guard.not_bots = true;
         let (tx, rx) = oneshot::channel::<E>();
         let mut tx = Some(tx);
@@ -935,7 +916,11 @@ impl<E: Event + Sync> IntoFuture for WaitFor<E> {
                     serde_json::from_str::<Value>(json)
                         .is_ok_and(|v| v["message_id"] == id.to_string().as_str())
                 });
-                if scope.channel != Some(channel) || !same_message || !guard.allows(&scope) {
+                if scope.channel != Some(channel)
+                    || !same_message
+                    || !guard.allows(&scope)
+                    || !filters.iter().all(|f| f(&event))
+                {
                     return false;
                 }
                 tx.take().is_some_and(|tx| tx.send(event).is_ok())
@@ -950,7 +935,7 @@ impl<E: Event + Sync> IntoFuture for WaitFor<E> {
 }
 
 fn wait_for<E>(bot: Bot, channel: ChannelId, message: Option<crate::MessageId>) -> WaitFor<E> {
-    WaitFor { bot, channel, message, guard: Guard::new(), timeout: None, _e: std::marker::PhantomData }
+    WaitFor { bot, channel, message, guard: Guard::new(), timeout: None, filters: Vec::new() }
 }
 
 impl ChannelRef {
@@ -987,9 +972,21 @@ pub(crate) type ComponentHandler =
 pub struct Component {
     bot: Bot,
     name: String,
+    allow: Allow,
+}
+
+/// 使えない人が押したときの返事。
+async fn refuse(press: Press) -> anyhow::Result<()> {
+    press.reply_private("操作できません").await?;
+    Ok(())
 }
 
 impl Component {
+    fn allow_mut(&mut self) -> &mut Allow {
+        &mut self.allow
+    }
+    allow_setters!();
+
     /// 第2引数は、部品を作るときに渡したキー。
     pub fn handle<F, Fut, Er>(self, f: F)
     where
@@ -997,7 +994,11 @@ impl Component {
         Fut: Future<Output = Result<(), Er>> + Send + 'static,
         Er: Into<anyhow::Error>,
     {
+        let allow = self.allow;
         let handler: ComponentHandler = Arc::new(move |press, key| {
+            if !allow.allows(&press) {
+                return refuse(press).boxed();
+            }
             let fut = f(press, key);
             async move { fut.await.map_err(Into::into) }.boxed()
         });
@@ -1106,18 +1107,27 @@ pub(crate) type PanelHandler =
 pub struct Panel<T> {
     bot: Bot,
     buttons: Vec<T>,
+    allow: Allow,
 }
 
 impl<T: PanelButton> Panel<T> {
+    fn allow_mut(&mut self) -> &mut Allow {
+        &mut self.allow
+    }
+    allow_setters!();
+
     pub fn handle<F, Fut, Er>(self, f: F)
     where
         F: Fn(Press, T) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), Er>> + Send + 'static,
         Er: Into<anyhow::Error>,
     {
-        let buttons = self.buttons;
+        let (buttons, allow) = (self.buttons, self.allow);
         self.bot.state().panels.lock().unwrap().push(Arc::new(move |press, id| {
             let button = buttons.iter().find(|b| b.id() == id)?.clone();
+            if !allow.allows(&press) {
+                return Some(refuse(press).boxed());
+            }
             let fut = f(press, button);
             Some(async move { fut.await.map_err(Into::into) }.boxed())
         }));
@@ -1132,7 +1142,7 @@ impl Bot {
     pub fn component(self, name: impl Into<String>) -> Component {
         let name = name.into();
         assert!(!name.contains(':'), "名前に ':' は使えません: {name}");
-        Component { bot: self, name }
+        Component { bot: self, name, allow: Allow::default() }
     }
 
     /// `name` の処理を呼ぶボタン。[`Bot::row`] に入れて送る。
@@ -1159,7 +1169,7 @@ impl Bot {
 
     /// パネル用のボタンを登録する。
     pub fn buttons<T: PanelButton>(self, buttons: impl IntoIterator<Item = T>) -> Panel<T> {
-        Panel { bot: self, buttons: buttons.into_iter().collect() }
+        Panel { bot: self, buttons: buttons.into_iter().collect(), allow: Allow::default() }
     }
 
     /// パネル用のボタンの部品。`ch.send("..").components(BOT.panel(ALL)?)`
@@ -1188,7 +1198,7 @@ impl Bot {
             let waiter =
                 self.state().waiters.lock().unwrap().get(nonce).map(|w| (w.tx.clone(), w.allow.clone()));
             let notice = match waiter {
-                Some((_, allow)) if !allow.allows(&press.scope()) => "操作できません",
+                Some((_, allow)) if !allow.allows(&press) => "操作できません",
                 Some((tx, _)) if tx.send((data, deferred)).is_ok() => return,
                 _ => "期限切れです",
             };

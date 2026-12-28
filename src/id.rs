@@ -90,4 +90,10 @@ ids!(
     IntegrationId,
     EntitlementId,
     SkuId,
+    StageInstanceId,
+    StickerPackId,
+    PromptId,
+    AuditLogEntryId,
+    CommandId,
+    TargetId,
 );

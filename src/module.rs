@@ -18,7 +18,6 @@ use crate::{
 pub(crate) struct Registration {
     pub service: String,
     pub commands: Vec<CommandSpec>,
-    pub durable: Vec<String>,
 }
 
 /// 待ち受けのために、登録がなくても受けるイベント
@@ -28,14 +27,12 @@ impl Bot {
     fn registration(self, service: &str) -> Registration {
         let state = self.state();
         let commands: Vec<_> = state.commands.lock().unwrap().iter().map(|c| c.spec.clone()).collect();
-        let durable: BTreeSet<_> =
-            state.events.lock().unwrap().iter().filter(|e| e.durable).map(|e| e.kind.to_string()).collect();
-        Registration { service: service.to_string(), commands, durable: durable.into_iter().collect() }
+        Registration { service: service.to_string(), commands }
     }
 
     async fn register(self, ctx: Ctx) {
         let registration = self.registration(ctx.name());
-        if registration.commands.is_empty() && registration.durable.is_empty() {
+        if registration.commands.is_empty() {
             return;
         }
         let result: Result<Result<(), String>, _> = ctx
@@ -93,9 +90,7 @@ impl Bot {
             let _ = cx.reply_private("このコマンドは使えません").await;
             return;
         };
-        if let Some(check) = &command.check
-            && let Err(reason) = check(cx.clone())
-        {
+        if let Some(reason) = command.checks.iter().find_map(|check| check(cx.clone()).err()) {
             let _ = cx.reply_private(reason).await;
             return;
         }

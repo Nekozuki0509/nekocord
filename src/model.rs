@@ -23,7 +23,7 @@ impl Bind {
         Self { bot, guild: Some(guild) }
     }
 
-    fn or(self, guild: Option<GuildId>) -> Self {
+    pub(crate) fn or(self, guild: Option<GuildId>) -> Self {
         Self { bot: self.bot, guild: guild.or(self.guild) }
     }
 }
@@ -51,6 +51,29 @@ impl<T: Model> Model for Box<T> {
 }
 impl Model for Value {
     fn bind(&mut self, _: Bind) {}
+}
+
+/// 自動管理で禁止する、Discord が用意した語の種類。`|` で組み合わせる。
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct KeywordPresets(u8);
+
+impl KeywordPresets {
+    /// 冒涜的な表現
+    pub const PROFANITY: Self = Self(1 << 1);
+    /// 性的な表現
+    pub const SEXUAL_CONTENT: Self = Self(1 << 2);
+    /// 中傷
+    pub const SLURS: Self = Self(1 << 3);
+
+    pub(crate) fn numbers(self) -> Vec<u8> {
+        (1..=3).filter(|n| self.0 & (1 << n) != 0).collect()
+    }
+}
+impl BitOr for KeywordPresets {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
 }
 
 /// 権限のビット。
@@ -207,6 +230,7 @@ macro_rules! data {
         }
     };
 }
+pub(crate) use data;
 
 data!(User => UserRef |s, b| s.r = UserRef { bot: b.bot, id: s.id }, {
     id: UserId,
@@ -427,6 +451,30 @@ data!(AutoModRule => RuleRef |s, b| s.r = RuleRef { bot: b.bot, guild_id: s.guil
     #[serde(default)] name: String,
     #[serde(default)] event_type: u8,
     #[serde(default)] trigger_type: u8,
-    #[serde(default)] actions: Vec<Value>,
+    #[serde(default)] actions: Vec<AutoModAction>,
     #[serde(default)] enabled: bool,
+    #[serde(default)] exempt_roles: Vec<RoleId>,
+    #[serde(default)] exempt_channels: Vec<ChannelId>,
 });
+
+/// 自動管理で、規則に触れたときの対応。
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct AutoModAction {
+    /// 1=投稿を止める、2=通知する、3=タイムアウト、4=操作を止める
+    #[serde(default, rename = "type")]
+    pub kind: u8,
+    #[serde(default)]
+    pub metadata: Option<AutoModActionMetadata>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct AutoModActionMetadata {
+    /// 通知先
+    #[serde(default)]
+    pub channel_id: Option<ChannelId>,
+    /// タイムアウトの秒数
+    #[serde(default)]
+    pub duration_seconds: Option<u64>,
+    #[serde(default)]
+    pub custom_message: Option<String>,
+}

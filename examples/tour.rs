@@ -16,7 +16,7 @@ const STAFF: RoleId = RoleId(3);
 async fn main() -> anyhow::Result<()> {
     let token = std::env::var("DISCORD_TOKEN")?;
     let mut service = Service::local("main");
-    service.add(Discord::host(token).message_content().members());
+    service.add(Discord::host(token).intents(Intents::MESSAGE_CONTENT | Intents::GUILD_MEMBERS));
 
     BOT.on(on_message).exclude_bots();
     BOT.on(|m: MessageCreate| async move {
@@ -75,13 +75,13 @@ async fn stop(cx: Cmd) -> anyhow::Result<()> {
     }
     choose!(cx.reply("再起動しますか？").include_users([cx.user.id]).timeout(secs(30)), {
         danger("今すぐ") as press => {
-            press.update_message("再起動します").await?;
+            press.set_message("再起動します").await?;
         }
         secondary("やめる") as press => {
-            press.update_message("やめました").await?;
+            press.set_message("やめました").await?;
         }
         timeout => {
-            cx.edit_reply("時間切れです").await?;
+            cx.set_reply("時間切れです").await?;
         }
     });
     Ok(())
@@ -92,11 +92,11 @@ async fn recruit(cx: Cmd) -> anyhow::Result<()> {
     collect!(cx.reply("参加者募集中").timeout(mins(1)), {
         success("参加") as press => {
             players.insert(press.user.id);
-            press.update_message(format!("{}人", players.len())).await?;
+            press.set_message(format!("{}人", players.len())).await?;
         }
         secondary("退出") as press => {
             players.remove(&press.user.id);
-            press.update_message(format!("{}人", players.len())).await?;
+            press.set_message(format!("{}人", players.len())).await?;
         }
         primary("締め切る") as press => {
             if press.user.id == cx.user.id { break; }
@@ -123,7 +123,8 @@ async fn selects(cx: Cmd, press: Press, ch: ChannelRef, msg: MessageRef) -> anyh
     let _: Option<(ChannelId, Press)> = cx.reply("場所").select_channel().wait().await?;
     let modal = Modal::new("入力").short("name", "名前");
     let _submit: Option<Press> = press.open_modal(modal).timeout(secs(300)).await?;
-    let _next = ch.wait_message().include_users([OWNER]).timeout(secs(60)).await?;
+    let _next =
+        ch.wait_message().include_users([OWNER]).filter(|m| !m.content.is_empty()).timeout(secs(60)).await?;
     let _r = msg.wait_reaction().timeout(secs(60)).await?;
     Ok(())
 }
@@ -178,7 +179,7 @@ async fn messages(msg: Message, ch: ChannelRef, user: UserRef) -> Result<(), Api
 
 async fn management(guild: GuildRef, ch: ChannelRef, member: MemberRef, role: RoleId) -> anyhow::Result<()> {
     let user = member.user_id;
-    for m in guild.members().await?.into_iter().filter(|m| m.roles.contains(&role)) {
+    for m in guild.members().await?.into_iter().include_roles([role]).exclude_bots() {
         m.remove_role(role).await?;
     }
     let mut members = guild.members().stream();
@@ -189,14 +190,14 @@ async fn management(guild: GuildRef, ch: ChannelRef, member: MemberRef, role: Ro
     guild.fetch().await?;
     guild.set_name("新").reason("理由").await?;
     guild.audit_log().user(user).action(AuditAction::MemberBan).await?;
-    guild.count_prunable().days(7).await?;
-    guild.prune_members().days(7).await?;
+    guild.count_prunable().inactive_for(days(7)).await?;
+    guild.prune_members().inactive_for(days(7)).await?;
     guild.webhooks().await?;
 
     let category = ChannelId(4);
     guild.create_text("雑談").category(category).topic("..").await?;
     guild.create_channel(ChannelKind::Voice, "声").await?;
-    ch.set_slowmode(10).await?;
+    ch.set_slowmode(secs(10)).await?;
     ch.set_permission(role).allow(Permissions::VIEW_CHANNEL).deny(Permissions::SEND_MESSAGES).await?;
     ch.delete_permission(role).await?;
     ch.follow(CHAT).await?;

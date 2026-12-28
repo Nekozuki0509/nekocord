@@ -1,17 +1,20 @@
 //! 管理操作。作成は親から、変更と削除は対象自身から呼ぶ。
 
-use std::{time::Duration, time::SystemTime};
+use std::{collections::HashMap, time::Duration, time::SystemTime};
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    ApiError, ApplicationId, AutoModRule, Bot, Channel, ChannelId, ChannelKind, ChannelRef, EmojiId,
-    EntitlementId, EventId, EventRef, Guild, GuildId, GuildRef, HookSend, IntegrationId, Member, MemberRef,
-    Message, MessageId, MessageRef, OptStr, Paged, Permissions, Role, RoleId, RoleRef, RuleId, RuleRef,
-    ScheduledEvent, SkuId, Sticker, StickerId, StickerRef, TagId, Timestamp, User, UserId, UserRef,
-    WebhookId,
+    ApiError, AppCommandInfo, Application, ApplicationId, AuditLog, AutoModRule, Bot, Channel, ChannelId,
+    ChannelKind, ChannelRef, CommandPermissions, Connection, EmojiId, Entitlement, EntitlementId, EventId,
+    EventRef, EventUser, GatewayInfo, Guild, GuildId, GuildPreview, GuildRef, HookSend, Integration,
+    IntegrationId, KeywordPresets, Member, MemberRef, Message, MessageId, MessageRef, Onboarding,
+    OnboardingPrompt, OptStr, Paged, PartialEmoji, Permissions, Role, RoleId, RoleRef, RuleId, RuleRef,
+    ScheduledEvent, Sku, SkuId, StageInstance, Sticker, StickerId, StickerPack, StickerRef, TagId, Template,
+    ThreadMember, Timestamp, User, UserId, UserRef, VanityUrl, VoiceRegion, VoiceState, WebhookId,
+    WelcomeScreen, Widget, WidgetSettings,
     model::{Bind, Model},
     req::{Req, model, pick, unit},
     util::data_uri,
@@ -32,7 +35,7 @@ markers!(
     CreateThread,
     ForumPost,
     Ban,
-    AuditLog,
+    AuditQuery,
     Prune,
     Overwrite,
     CreateWebhook,
@@ -60,12 +63,24 @@ fn patch(bot: Bot, path: String, key: &str, value: impl serde::Serialize) -> Req
     unit::<()>(bot, Patch, path).set(key, value)
 }
 
-fn value(bot: Bot, method: Method, path: impl Into<String>) -> Req<Value> {
-    Req::with(bot, method, path, Box::new(crate::req::parse_json))
-}
-
-fn values(bot: Bot, method: Method, path: impl Into<String>) -> Req<Vec<Value>> {
-    Req::with(bot, method, path, Box::new(crate::req::parse_json))
+/// 一覧が `key` の中に入っている応答。
+fn list<T: Model + serde::de::DeserializeOwned + 'static>(
+    bind: Bind,
+    path: impl Into<String>,
+    key: &'static str,
+) -> Req<Vec<T>> {
+    Req::with(
+        bind.bot,
+        Get,
+        path,
+        Box::new(move |json| {
+            let value: Value = crate::req::parse_json(json)?;
+            let mut items: Vec<T> = serde_json::from_value(value[key].clone())
+                .map_err(|e| ApiError::Transport(format!("応答を読めません: {e}")))?;
+            items.bind(bind);
+            Ok(items)
+        }),
+    )
 }
 
 // ───────────── 他のモデル ─────────────
@@ -140,19 +155,29 @@ impl Model for Webhook {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Invite {
     pub code: String,
-    #[serde(default)]
-    pub channel: Option<Value>,
-    #[serde(default)]
+    pub guild: Option<Guild>,
+    pub channel: Option<Channel>,
+    /// 作った人
+    pub inviter: Option<User>,
     pub uses: Option<u64>,
-    #[serde(default)]
     pub max_uses: Option<u64>,
-    #[serde(default)]
+    /// 有効な秒数。0 なら無期限
     pub max_age: Option<u64>,
+    pub temporary: bool,
+    pub created_at: Option<String>,
+    pub expires_at: Option<String>,
+    pub approximate_member_count: Option<u64>,
+    pub approximate_presence_count: Option<u64>,
 }
 impl Model for Invite {
-    fn bind(&mut self, _: Bind) {}
+    fn bind(&mut self, b: Bind) {
+        self.guild.bind(b);
+        self.channel.bind(b.or(self.guild.as_ref().map(|g| g.id)));
+        self.inviter.bind(b);
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -171,12 +196,16 @@ impl Model for BanEntry {
 pub struct ThreadList {
     #[serde(default)]
     pub threads: Vec<Channel>,
+    /// bot 自身が参加しているスレッドの分
+    #[serde(default)]
+    pub members: Vec<ThreadMember>,
     #[serde(default)]
     pub has_more: bool,
 }
 impl Model for ThreadList {
     fn bind(&mut self, b: Bind) {
         self.threads.bind(b);
+        self.members.bind(b);
     }
 }
 
@@ -221,8 +250,8 @@ impl GuildRef {
     pub fn owner_id(&self) -> Req<UserId> {
         pick(self.bot, Get, self.path(""), "/owner_id")
     }
-    pub fn preview(&self) -> Req<Value> {
-        value(self.bot, Get, self.path("/preview"))
+    pub fn preview(&self) -> Req<GuildPreview> {
+        model(self.bind_in(), Get, self.path("/preview"))
     }
     pub fn set_name(&self, name: &str) -> Req<()> {
         patch(self.bot, self.path(""), "name", name)
@@ -233,20 +262,20 @@ impl GuildRef {
     pub fn leave(&self) -> Req<()> {
         unit(self.bot, Delete, format!("users/@me/guilds/{}", self.id))
     }
-    pub fn audit_log(&self) -> Req<Value, AuditLog> {
-        Req::with(self.bot, Get, self.path("/audit-logs"), Box::new(crate::req::parse_json))
+    pub fn audit_log(&self) -> Req<AuditLog, AuditQuery> {
+        model(self.bind_in(), Get, self.path("/audit-logs"))
     }
-    pub fn vanity_url(&self) -> Req<Value> {
-        value(self.bot, Get, self.path("/vanity-url"))
+    pub fn vanity_url(&self) -> Req<VanityUrl> {
+        model(self.bind_in(), Get, self.path("/vanity-url"))
     }
-    pub fn voice_regions(&self) -> Req<Vec<Value>> {
-        values(self.bot, Get, self.path("/regions"))
+    pub fn voice_regions(&self) -> Req<Vec<VoiceRegion>> {
+        model(self.bind_in(), Get, self.path("/regions"))
     }
-    pub fn widget(&self) -> Req<Value> {
-        value(self.bot, Get, self.path("/widget.json"))
+    pub fn widget(&self) -> Req<Widget> {
+        model(self.bind_in(), Get, self.path("/widget.json"))
     }
-    pub fn widget_settings(&self) -> Req<Value> {
-        value(self.bot, Get, self.path("/widget"))
+    pub fn widget_settings(&self) -> Req<WidgetSettings> {
+        model(self.bind_in(), Get, self.path("/widget"))
     }
     pub fn enable_widget(&self) -> Req<()> {
         patch(self.bot, self.path("/widget"), "enabled", true)
@@ -254,20 +283,21 @@ impl GuildRef {
     pub fn disable_widget(&self) -> Req<()> {
         patch(self.bot, self.path("/widget"), "enabled", false)
     }
-    pub fn welcome_screen(&self) -> Req<Value> {
-        value(self.bot, Get, self.path("/welcome-screen"))
+    pub fn welcome_screen(&self) -> Req<WelcomeScreen> {
+        model(self.bind_in(), Get, self.path("/welcome-screen"))
     }
     pub fn set_welcome_description(&self, description: &str) -> Req<()> {
         patch(self.bot, self.path("/welcome-screen"), "description", description)
     }
-    pub fn onboarding(&self) -> Req<Value> {
-        value(self.bot, Get, self.path("/onboarding"))
+    pub fn onboarding(&self) -> Req<Onboarding> {
+        model(self.bind_in(), Get, self.path("/onboarding"))
     }
-    pub fn set_onboarding_prompts(&self, prompts: Value) -> Req<()> {
-        unit::<()>(self.bot, Put, self.path("/onboarding")).set("prompts", prompts)
+    pub fn set_onboarding_prompts(&self, prompts: impl IntoIterator<Item = OnboardingPrompt>) -> Req<()> {
+        unit::<()>(self.bot, Put, self.path("/onboarding"))
+            .set("prompts", prompts.into_iter().collect::<Vec<_>>())
     }
-    pub fn integrations(&self) -> Req<Vec<Value>> {
-        values(self.bot, Get, self.path("/integrations"))
+    pub fn integrations(&self) -> Req<Vec<Integration>> {
+        model(self.bind_in(), Get, self.path("/integrations"))
     }
     pub fn delete_integration(&self, id: impl Into<IntegrationId>) -> Req<()> {
         unit(self.bot, Delete, self.path(&format!("/integrations/{}", id.into())))
@@ -368,8 +398,8 @@ impl GuildRef {
             Some(positions.into_iter().map(|(id, p)| json!({"id": id.into(), "position": p})).collect());
         req
     }
-    pub fn role_member_counts(&self) -> Req<Value> {
-        value(self.bot, Get, self.path("/roles/member-counts"))
+    pub fn role_member_counts(&self) -> Req<HashMap<RoleId, u64>> {
+        Req::with(self.bot, Get, self.path("/roles/member-counts"), Box::new(crate::req::parse_json))
     }
 
     // 絵文字、スタンプ
@@ -480,10 +510,12 @@ impl GuildRef {
     pub fn create_spam_rule(&self, name: &str) -> Req<AutoModRule, CreateRule> {
         self.create_rule(name, 1, 3, json!({}))
     }
-    /// 1=冒涜的な表現、2=性的な表現、3=中傷
-    pub fn create_keyword_preset_rule(&self, name: &str, presets: &[u8]) -> Req<AutoModRule, CreateRule> {
-        let presets: Value = presets.iter().copied().collect();
-        self.create_rule(name, 1, 4, json!({"presets": presets}))
+    pub fn create_keyword_preset_rule(
+        &self,
+        name: &str,
+        presets: KeywordPresets,
+    ) -> Req<AutoModRule, CreateRule> {
+        self.create_rule(name, 1, 4, json!({"presets": presets.numbers()}))
     }
     pub fn create_mention_spam_rule(&self, name: &str, max_mentions: u8) -> Req<AutoModRule, CreateRule> {
         self.create_rule(name, 1, 5, json!({"mention_total_limit": max_mentions}))
@@ -498,11 +530,11 @@ impl GuildRef {
     }
 
     // テンプレート
-    pub fn templates(&self) -> Req<Vec<Value>> {
-        values(self.bot, Get, self.path("/templates"))
+    pub fn templates(&self) -> Req<Vec<Template>> {
+        model(self.bind_in(), Get, self.path("/templates"))
     }
-    pub fn create_template(&self, name: &str) -> Req<Value> {
-        value(self.bot, Post, self.path("/templates")).set("name", name)
+    pub fn create_template(&self, name: &str) -> Req<Template> {
+        model::<Template, ()>(self.bind_in(), Post, self.path("/templates")).set("name", name)
     }
     pub fn sync_template(&self, code: &str) -> Req<()> {
         unit(self.bot, Put, self.path(&format!("/templates/{}", encode(code))))
@@ -515,15 +547,15 @@ impl GuildRef {
     }
 
     // コマンド
-    pub fn commands(&self) -> Req<Vec<Value>> {
-        values(self.bot, Get, format!("applications/{{app}}/guilds/{}/commands", self.id))
+    pub fn commands(&self) -> Req<Vec<AppCommandInfo>> {
+        model(self.bind_in(), Get, format!("applications/{{app}}/guilds/{}/commands", self.id))
     }
-    pub fn command_permissions(&self) -> Req<Vec<Value>> {
-        values(self.bot, Get, format!("applications/{{app}}/guilds/{}/commands/permissions", self.id))
+    pub fn command_permissions(&self) -> Req<Vec<CommandPermissions>> {
+        model(self.bind_in(), Get, format!("applications/{{app}}/guilds/{}/commands/permissions", self.id))
     }
 }
 
-impl<T: 'static> Req<T, AuditLog> {
+impl<T: 'static> Req<T, AuditQuery> {
     pub fn user(self, user: impl Into<UserId>) -> Self {
         self.param("user_id", user.into())
     }
@@ -596,7 +628,9 @@ pub enum AuditAction {
 }
 
 impl<T: 'static> Req<T, Prune> {
-    pub fn days(mut self, days: u8) -> Self {
+    /// この期間、来ていないメンバーを対象にする(1〜30日。日単位に切り捨て)。
+    pub fn inactive_for(mut self, period: Duration) -> Self {
+        let days = period.as_secs() / 86400;
         if self.method == Get {
             self.param("days", days)
         } else {
@@ -621,7 +655,7 @@ setters!(CreateChannel {
     category(id: impl Into<Option<ChannelId>>) => "parent_id": id.into();
     topic(topic: impl OptStr) => "topic": topic.opt();
     nsfw(nsfw: bool) => "nsfw": nsfw;
-    slowmode(seconds: u32) => "rate_limit_per_user": seconds;
+    slowmode(interval: Duration) => "rate_limit_per_user": interval.as_secs();
     position(position: u32) => "position": position;
     bitrate(bitrate: u32) => "bitrate": bitrate;
     user_limit(limit: u32) => "user_limit": limit;
@@ -680,8 +714,8 @@ impl<T: 'static> Req<T, CreateThread> {
     pub fn auto_archive(self, after: Duration) -> Self {
         self.set("auto_archive_duration", after.as_secs() / 60)
     }
-    pub fn slowmode(self, seconds: u32) -> Self {
-        self.set("rate_limit_per_user", seconds)
+    pub fn slowmode(self, interval: Duration) -> Self {
+        self.set("rate_limit_per_user", interval.as_secs())
     }
 }
 
@@ -715,8 +749,8 @@ impl ChannelRef {
     pub fn set_topic(&self, topic: impl OptStr) -> Req<()> {
         patch(self.bot, self.path(""), "topic", topic.opt())
     }
-    pub fn set_slowmode(&self, seconds: u32) -> Req<()> {
-        patch(self.bot, self.path(""), "rate_limit_per_user", seconds)
+    pub fn set_slowmode(&self, interval: Duration) -> Req<()> {
+        patch(self.bot, self.path(""), "rate_limit_per_user", interval.as_secs())
     }
     pub fn set_nsfw(&self, nsfw: bool) -> Req<()> {
         patch(self.bot, self.path(""), "nsfw", nsfw)
@@ -820,11 +854,11 @@ impl ChannelRef {
     pub fn remove_member(&self, user: impl Into<UserId>) -> Req<()> {
         unit(self.bot, Delete, self.path(&format!("/thread-members/{}", user.into())))
     }
-    pub fn member(&self, user: impl Into<UserId>) -> Req<Value> {
-        value(self.bot, Get, self.path(&format!("/thread-members/{}", user.into())))
+    pub fn member(&self, user: impl Into<UserId>) -> Req<ThreadMember> {
+        model(self.bind_in(), Get, self.path(&format!("/thread-members/{}", user.into())))
     }
-    pub fn members(&self) -> Req<Vec<Value>> {
-        values(self.bot, Get, self.path("/thread-members"))
+    pub fn members(&self) -> Req<Vec<ThreadMember>> {
+        model(self.bind_in(), Get, self.path("/thread-members"))
     }
     pub fn archive(&self) -> Req<()> {
         patch(self.bot, self.path(""), "archived", true)
@@ -852,8 +886,8 @@ impl ChannelRef {
     pub fn start_stage(&self, topic: &str) -> Req<()> {
         unit::<()>(self.bot, Post, "stage-instances").set("channel_id", self.id).set("topic", topic)
     }
-    pub fn instance(&self) -> Req<Value> {
-        value(self.bot, Get, format!("stage-instances/{}", self.id))
+    pub fn instance(&self) -> Req<StageInstance> {
+        model(self.bind_in(), Get, format!("stage-instances/{}", self.id))
     }
     pub fn set_stage_topic(&self, topic: &str) -> Req<()> {
         patch(self.bot, format!("stage-instances/{}", self.id), "topic", topic)
@@ -878,6 +912,15 @@ impl ReactionEmoji for &str {
     fn code(&self) -> String {
         let s = self.trim_start_matches("<a:").trim_start_matches("<:").trim_end_matches('>');
         encode(s)
+    }
+}
+impl ReactionEmoji for &PartialEmoji {
+    fn code(&self) -> String {
+        let name = self.name.as_deref().unwrap_or("_");
+        match self.id {
+            Some(id) => encode(&format!("{name}:{id}")),
+            None => encode(name),
+        }
     }
 }
 impl ReactionEmoji for &Emoji {
@@ -958,19 +1001,8 @@ impl MessageRef {
         unit(self.bot, Post, format!("channels/{}/polls/{}/expire", self.channel_id, self.id))
     }
     pub fn poll_voters(&self, answer: u32) -> Req<Vec<User>> {
-        let bind = Bind::new(self.bot);
-        Req::with(
-            self.bot,
-            Get,
-            format!("channels/{}/polls/{}/answers/{answer}?limit=100", self.channel_id, self.id),
-            Box::new(move |json| {
-                let value: Value = crate::req::parse_json(json)?;
-                let mut users: Vec<User> = serde_json::from_value(value["users"].clone())
-                    .map_err(|e| ApiError::Transport(e.to_string()))?;
-                users.bind(bind);
-                Ok(users)
-            }),
-        )
+        let path = format!("channels/{}/polls/{}/answers/{answer}?limit=100", self.channel_id, self.id);
+        list(Bind::new(self.bot), path, "users")
     }
     pub fn create_thread(&self, name: &str) -> Req<Channel, CreateThread> {
         model::<Channel, CreateThread>(Bind::new(self.bot), Post, self.path("/threads")).set("name", name)
@@ -1127,8 +1159,8 @@ impl MemberRef {
     pub fn ban(&self) -> Req<(), Ban> {
         unit(self.bot, Put, format!("guilds/{}/bans/{}", self.guild_id, self.user_id))
     }
-    pub fn voice_state(&self) -> Req<Value> {
-        value(self.bot, Get, self.voice_path())
+    pub fn voice_state(&self) -> Req<VoiceState> {
+        model(Bind::guild(self.bot, self.guild_id), Get, self.voice_path())
     }
     /// ステージで聞き手にする。
     pub fn suppress(&self) -> Req<()> {
@@ -1253,8 +1285,8 @@ impl EventRef {
     pub fn delete(&self) -> Req<()> {
         unit(self.bot, Delete, self.path())
     }
-    pub fn users(&self) -> Req<Vec<Value>> {
-        values(self.bot, Get, format!("{}/users", self.path()))
+    pub fn users(&self) -> Req<Vec<EventUser>> {
+        model(Bind::guild(self.bot, self.guild_id), Get, format!("{}/users", self.path()))
     }
 }
 
@@ -1330,15 +1362,16 @@ impl Me {
     pub fn guilds(&self) -> Req<Vec<Guild>> {
         model(Bind::new(self.0), Get, "users/@me/guilds")
     }
-    pub fn connections(&self) -> Req<Vec<Value>> {
-        values(self.0, Get, "users/@me/connections")
+    pub fn connections(&self) -> Req<Vec<Connection>> {
+        model(Bind::new(self.0), Get, "users/@me/connections")
     }
     pub fn member(&self, guild: impl Into<GuildId>) -> Req<Member> {
         let guild = guild.into();
         model(Bind::guild(self.0, guild), Get, format!("users/@me/guilds/{guild}/member"))
     }
-    pub fn voice_state(&self, guild: impl Into<GuildId>) -> Req<Value> {
-        value(self.0, Get, format!("guilds/{}/voice-states/@me", guild.into()))
+    pub fn voice_state(&self, guild: impl Into<GuildId>) -> Req<VoiceState> {
+        let guild = guild.into();
+        model(Bind::guild(self.0, guild), Get, format!("guilds/{guild}/voice-states/@me"))
     }
     pub fn suppress_in(&self, guild: impl Into<GuildId>) -> Req<()> {
         patch(self.0, format!("guilds/{}/voice-states/@me", guild.into()), "suppress", true)
@@ -1369,32 +1402,20 @@ impl App {
     fn path(rest: &str) -> String {
         format!("applications/{{app}}{rest}")
     }
-    pub fn fetch(&self) -> Req<Value> {
-        value(self.0, Get, "applications/@me")
+    pub fn fetch(&self) -> Req<Application> {
+        model(Bind::new(self.0), Get, "applications/@me")
     }
     pub fn set_description(&self, description: &str) -> Req<()> {
         patch(self.0, "applications/@me".into(), "description", description)
     }
-    pub fn authorization(&self) -> Req<Value> {
-        value(self.0, Get, "oauth2/applications/@me")
+    pub fn authorization(&self) -> Req<Application> {
+        model(Bind::new(self.0), Get, "oauth2/applications/@me")
     }
     pub fn id(&self) -> Req<ApplicationId> {
         pick(self.0, Get, "oauth2/applications/@me", "/id")
     }
     pub fn emojis(&self) -> Req<Vec<Emoji>> {
-        let bind = Bind::new(self.0);
-        Req::with(
-            self.0,
-            Get,
-            Self::path("/emojis"),
-            Box::new(move |json| {
-                let value: Value = crate::req::parse_json(json)?;
-                let mut emojis: Vec<Emoji> = serde_json::from_value(value["items"].clone())
-                    .map_err(|e| ApiError::Transport(e.to_string()))?;
-                emojis.bind(bind);
-                Ok(emojis)
-            }),
-        )
+        list(Bind::new(self.0), Self::path("/emojis"), "items")
     }
     pub fn emoji(&self, id: impl Into<EmojiId>) -> EmojiRef {
         EmojiRef { bot: self.0, guild_id: None, id: id.into() }
@@ -1404,16 +1425,20 @@ impl App {
             .set("name", name)
             .set("image", data_uri(image.as_ref()))
     }
-    pub fn skus(&self) -> Req<Vec<Value>> {
-        values(self.0, Get, Self::path("/skus"))
+    pub fn skus(&self) -> Req<Vec<Sku>> {
+        model(Bind::new(self.0), Get, Self::path("/skus"))
     }
-    pub fn entitlements(&self) -> Req<Vec<Value>> {
-        values(self.0, Get, Self::path("/entitlements"))
+    pub fn entitlements(&self) -> Req<Vec<Entitlement>> {
+        model(Bind::new(self.0), Get, Self::path("/entitlements"))
     }
     /// 持ち主はサーバー(`GuildId`)かユーザー(`UserId`)。
-    pub fn create_test_entitlement(&self, sku: impl Into<SkuId>, owner: impl EntitlementOwner) -> Req<Value> {
+    pub fn create_test_entitlement(
+        &self,
+        sku: impl Into<SkuId>,
+        owner: impl EntitlementOwner,
+    ) -> Req<Entitlement> {
         let (owner, owner_type) = owner.owner();
-        value(self.0, Post, Self::path("/entitlements"))
+        model::<Entitlement, ()>(Bind::new(self.0), Post, Self::path("/entitlements"))
             .set("sku_id", sku.into())
             .set("owner_id", owner.to_string())
             .set("owner_type", owner_type)
@@ -1421,8 +1446,8 @@ impl App {
     pub fn delete_test_entitlement(&self, id: impl Into<EntitlementId>) -> Req<()> {
         unit(self.0, Delete, Self::path(&format!("/entitlements/{}", id.into())))
     }
-    pub fn commands(&self) -> Req<Vec<Value>> {
-        values(self.0, Get, Self::path("/commands"))
+    pub fn commands(&self) -> Req<Vec<AppCommandInfo>> {
+        model(Bind::new(self.0), Get, Self::path("/commands"))
     }
     pub fn command(&self, id: u64) -> AppCommand {
         AppCommand(self.0, id)
@@ -1436,8 +1461,8 @@ impl AppCommand {
     fn path(&self) -> String {
         App::path(&format!("/commands/{}", self.1))
     }
-    pub fn fetch(&self) -> Req<Value> {
-        value(self.0, Get, self.path())
+    pub fn fetch(&self) -> Req<AppCommandInfo> {
+        model(Bind::new(self.0), Get, self.path())
     }
     pub fn delete(&self) -> Req<()> {
         unit(self.0, Delete, self.path())
@@ -1458,8 +1483,8 @@ impl InviteRef {
 pub struct TemplateRef(Bot, String);
 
 impl TemplateRef {
-    pub fn fetch(&self) -> Req<Value> {
-        value(self.0, Get, format!("guilds/templates/{}", encode(&self.1)))
+    pub fn fetch(&self) -> Req<Template> {
+        model(Bind::new(self.0), Get, format!("guilds/templates/{}", encode(&self.1)))
     }
 }
 
@@ -1482,14 +1507,14 @@ impl Bot {
     pub fn sticker(self, id: impl Into<StickerId>) -> Req<Sticker> {
         model(Bind::new(self), Get, format!("stickers/{}", id.into()))
     }
-    pub fn nitro_sticker_packs(self) -> Req<Value> {
-        value(self, Get, "sticker-packs")
+    pub fn nitro_sticker_packs(self) -> Req<Vec<StickerPack>> {
+        list(Bind::new(self), "sticker-packs", "sticker_packs")
     }
-    pub fn voice_regions(self) -> Req<Vec<Value>> {
-        values(self, Get, "voice/regions")
+    pub fn voice_regions(self) -> Req<Vec<VoiceRegion>> {
+        model(Bind::new(self), Get, "voice/regions")
     }
-    pub fn gateway_info(self) -> Req<Value> {
-        value(self, Get, "gateway/bot")
+    pub fn gateway_info(self) -> Req<GatewayInfo> {
+        model(Bind::new(self), Get, "gateway/bot")
     }
     /// 未対応の機能を直接呼ぶ。
     pub fn raw(self, method: Method, path: &str) -> Req<Value, Raw> {

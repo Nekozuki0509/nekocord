@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     ApiError, Bot,
-    guard::Guard,
+    guard::Allow,
     model::{Bind, Model},
     respond::Responder,
     wire::{Action, FilePart, HttpRequest, Method},
@@ -52,7 +52,7 @@ pub struct Req<T, K = ()> {
     pub(crate) parse: Parse<T>,
     pub(crate) dest: Dest,
     /// ボタンなどを押せる人
-    pub(crate) allow: Guard,
+    pub(crate) allow: Allow,
     pub(crate) kind: PhantomData<fn() -> K>,
     pub(crate) custom: Option<Custom>,
     /// 組み立ての時点で分かった誤り
@@ -79,7 +79,7 @@ impl<T: 'static, K> Req<T, K> {
             timeout: None,
             parse,
             dest: Dest::Direct,
-            allow: Guard::new(),
+            allow: Allow::default(),
             kind: PhantomData,
             custom: None,
             invalid: None,

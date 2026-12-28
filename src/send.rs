@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ChannelRef, Message, MessageId, MessageRef, RoleId, StickerId, UserId, UserRef,
+    guard::{Allow, allow_setters},
     model::Bind,
     req::{Req, model},
     wire::{FilePart, Method},
@@ -118,23 +119,11 @@ impl<T: 'static, K: Composes> Req<T, K> {
 }
 
 impl<T: 'static> Req<T, Send> {
-    /// ボタンや選択メニューを使える人(`choose!` などで使う)。
-    pub fn include_users<I: Into<UserId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-        self.allow = std::mem::take(&mut self.allow).include_users(ids);
-        self
+    fn allow_mut(&mut self) -> &mut Allow {
+        &mut self.allow
     }
-    pub fn include_roles<I: Into<RoleId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-        self.allow = std::mem::take(&mut self.allow).include_roles(ids);
-        self
-    }
-    pub fn exclude_users<I: Into<UserId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-        self.allow = std::mem::take(&mut self.allow).exclude_users(ids);
-        self
-    }
-    pub fn exclude_roles<I: Into<RoleId>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-        self.allow = std::mem::take(&mut self.allow).exclude_roles(ids);
-        self
-    }
+    // ボタンや選択メニューを使える人(`choose!` などで使う)
+    allow_setters!();
 
     /// 待ち時間(`choose!` などの場合)。
     pub(crate) fn wait_time(&self) -> Option<Duration> {

@@ -21,7 +21,7 @@ use nekocord::{nekobus::Service, *};
 async fn main() -> anyhow::Result<()> {
     let mut service = Service::local("main");            // NATS なし
     // let mut service = Service::nats("myproj", "main", url).await?;
-    service.add(Discord::host(std::env::var("DISCORD_TOKEN")?).message_content());
+    service.add(Discord::host(std::env::var("DISCORD_TOKEN")?).intents(Intents::MESSAGE_CONTENT));
 
     BOT.on(|m: MessageCreate| async move {
         if m.content == "ping" {
@@ -71,6 +71,22 @@ ch.send("追放する人を選んでください").components([menu, BOT.row([sk
 | bot の処理(いくつでも) | `Service::nats("myproj", "minecraft", url)` | `BOT` |
 
 1つ目の引数はプロジェクト名で、全プロセスで同じ値にする。コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `BOT.named("sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
+接続役のサービス名を変えるなら、処理側で `BOT.hosted_by("名前")` を `service.add(BOT)` より前に呼び、接続役では `service.ordered_jobs()` も呼ぶ(`.queued()` の順番を保つため)。
+
+## 使える人や場所を絞る
+
+コマンド、イベント、ボタン、`confirm`、選択メニュー、待ち受けで、同じ書き方が使える。
+
+```rust,ignore
+BOT.on(on_message).filter(|m| m.content.starts_with('!')).exclude_bots();
+BOT.component("add").include_roles([STAFF]).handle(add);
+cx.confirm("実行しますか？").filter(|press| press.user.id == owner).await?;
+
+// 取得した一覧の iterator にも使える
+for m in guild.members().await?.into_iter().include_roles([STAFF]).exclude_bots() { /* .. */ }
+```
+
+`filter` と `include_*` / `exclude_*` は、すべて満たす必要がある。`include_users` と `include_roles` はどちらかでよい。
 
 ## データをサービス間で渡す
 
@@ -97,6 +113,7 @@ service.handle("kick", |_, member: Member| async move {
 - NATS 経由の1回の送信は標準で 1MB まで(添付ファイルや `play_bytes` を含む)
 - NATS に接続できれば bot を操作できるので、localhost に限るか認証を設定する
 - `choose!` などの待ち受けはメモリ上にあるので、再起動すると失われる。再起動後も動かすものは `BOT.component` を使う。同じサービスは1つだけ動かす
-- ホストは作業ディレクトリに `.nekocord-durable` を作る(取りこぼせないイベントの一覧)
+- 特権 Intent は `.intents(Intents::MESSAGE_CONTENT | Intents::GUILD_MEMBERS)` のように足す。それ以外は最初から受け取る
+- 取りこぼせないイベント(`BOT.on_durable`)は NATS が保存する。受けるサービスを一度も起動していないと残らない
 
 設計から決めた細部は [DECISIONS.md](DECISIONS.md)、実機での確認は [VERIFY.md](VERIFY.md)。

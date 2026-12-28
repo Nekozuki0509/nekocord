@@ -12,7 +12,7 @@ async fn main() -> anyhow::Result<()> {
     let guild: GuildId = std::env::var("GUILD_ID")?.parse()?;
 
     let mut service = Service::local("check");
-    service.add(Discord::host(token).message_content());
+    service.add(Discord::host(token).intents(Intents::MESSAGE_CONTENT));
 
     BOT.on(|m: MessageCreate| async move {
         if m.content == "ping" {
@@ -48,7 +48,7 @@ async fn main() -> anyhow::Result<()> {
         anyhow::Ok(())
     });
     BOT.component("check.close").handle(|press: Press, key: String| async move {
-        press.update_message(format!("{key} を閉じました")).await?;
+        press.set_message(format!("{key} を閉じました")).await?;
         anyhow::Ok(())
     });
 
@@ -64,10 +64,10 @@ async fn buttons(cx: Cmd) -> anyhow::Result<()> {
     }
     choose!(cx.send("どちらにしますか？").timeout(secs(30)), {
         primary("左") as press => {
-            press.update_message("左を選びました").await?;
+            press.set_message("左を選びました").await?;
         }
         secondary("右") as press => {
-            press.update_message("右を選びました").await?;
+            press.set_message("右を選びました").await?;
         }
         timeout => {
             cx.send("時間切れです").await?;
@@ -81,11 +81,11 @@ async fn recruit(cx: Cmd) -> anyhow::Result<()> {
     collect!(cx.reply("参加者募集中(1分)").timeout(mins(1)), {
         success("参加") as press => {
             players.insert(press.user.id);
-            press.update_message(format!("{}人", players.len())).await?;
+            press.set_message(format!("{}人", players.len())).await?;
         }
         danger("締め切る") as press => {
             if press.user.id == cx.user.id {
-                press.update_message(format!("締め切り: {}人", players.len())).await?;
+                press.set_message(format!("締め切り: {}人", players.len())).await?;
                 break;
             }
             press.reply_private("募集した人だけが締め切れます").await?;
@@ -105,7 +105,7 @@ async fn select(cx: Cmd) -> anyhow::Result<()> {
         .wait()
         .await?;
     if let Some((item, press)) = picked {
-        press.update_message(format!("{item} を選びました")).await?;
+        press.set_message(format!("{item} を選びました")).await?;
     }
     Ok(())
 }

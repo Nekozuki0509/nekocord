@@ -4,8 +4,8 @@ mod common;
 use common::Mock;
 use futures::TryStreamExt;
 use nekocord::{
-    ApiError, AuditAction, BOT, ChannelKind, Discord, Method, Permissions, RoleId, TagId, UserId, days, mins,
-    nekobus::Service, secs,
+    ApiError, AuditAction, BOT, ChannelKind, Discord, KeywordPresets, Method, Permissions, RoleId, TagId,
+    UserId, days, mins, nekobus::Service, secs,
 };
 use serde_json::{Value, json};
 
@@ -46,8 +46,8 @@ async fn all_admin_operations() {
         g.audit_log().user(4u64).action(AuditAction::MemberBan);
         g.vanity_url(); g.voice_regions(); g.widget(); g.widget_settings(); g.enable_widget();
         g.disable_widget(); g.welcome_screen(); g.set_welcome_description("d"); g.onboarding();
-        g.set_onboarding_prompts(json!([])); g.integrations(); g.delete_integration(7u64);
-        g.count_prunable().days(7); g.prune_members().days(7).include_roles([RoleId(5)]); g.invites(); g.webhooks();
+        g.set_onboarding_prompts([]); g.integrations(); g.delete_integration(7u64);
+        g.count_prunable().inactive_for(days(7)); g.prune_members().inactive_for(days(7)).include_roles([RoleId(5)]); g.invites(); g.webhooks();
         g.channels(); g.create_text("a").category(bot.channel(9u64).id).topic("t").reason("r");
         g.create_voice("a"); g.create_category("a"); g.create_forum("a"); g.create_media("a");
         g.create_stage("a"); g.create_announcement("a"); g.create_channel(ChannelKind::Text, "a");
@@ -64,14 +64,14 @@ async fn all_admin_operations() {
         g.event(8u64).set_name("e"); g.event(8u64).start(); g.event(8u64).finish(); g.event(8u64).cancel();
         g.event(8u64).delete(); g.event(8u64).users();
         g.auto_mod_rules(); g.create_keyword_rule("k", ["w"]).block_message().timeout_author(mins(10)).alert(2u64);
-        g.create_spam_rule("s"); g.create_mention_spam_rule("m", 5); g.create_keyword_preset_rule("p", &[1]);
+        g.create_spam_rule("s"); g.create_mention_spam_rule("m", 5); g.create_keyword_preset_rule("p", KeywordPresets::PROFANITY | KeywordPresets::SLURS);
         g.create_member_profile_rule("p", ["w"]); g.auto_mod_rule(8u64).fetch(); g.auto_mod_rule(8u64).enable();
         g.auto_mod_rule(8u64).disable(); g.auto_mod_rule(8u64).delete();
         g.templates(); g.create_template("t"); g.sync_template("c"); g.set_template_name("c", "n");
         g.delete_template("c"); g.commands(); g.command_permissions();
 
         ch.fetch(); ch.name(); ch.topic(); ch.parent_id(); ch.set_name("n"); ch.set_topic("t");
-        ch.set_slowmode(10); ch.set_nsfw(true); ch.set_category(None); ch.set_position(1);
+        ch.set_slowmode(secs(10)); ch.set_nsfw(true); ch.set_category(None); ch.set_position(1);
         ch.set_bitrate(8000); ch.set_user_limit(5); ch.delete();
         ch.set_permission(RoleId(5)).allow(Permissions::VIEW_CHANNEL).deny(Permissions::SEND_MESSAGES);
         ch.delete_permission(UserId(4)); ch.follow(9u64);

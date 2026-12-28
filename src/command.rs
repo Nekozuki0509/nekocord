@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::{
     Attachment, Bot, Channel, ChannelId, ChannelKind, Cmd, GuildId, Member, Permissions, Role, RoleId, User,
     UserId,
-    guard::Guard,
+    guard::{Guard, guard_setters},
     model::{Bind, Model},
 };
 
@@ -369,7 +369,7 @@ type Run = Arc<dyn Fn(Cmd, Vec<Option<Value>>) -> BoxFuture<'static, anyhow::Res
 pub(crate) struct CommandDef {
     pub spec: CommandSpec,
     pub args: Vec<(String, ArgType)>,
-    pub check: Option<Check>,
+    pub checks: Vec<Check>,
     pub run: Run,
 }
 
@@ -378,7 +378,7 @@ pub struct CommandBuilder {
     bot: Bot,
     spec: CommandSpec,
     args: Vec<(String, String, ArgType)>,
-    check: Option<Check>,
+    checks: Vec<Check>,
     _p: PhantomData<()>,
 }
 
@@ -405,29 +405,18 @@ impl Bot {
                 guard: Guard::new(),
             },
             args: Vec::new(),
-            check: None,
+            checks: Vec::new(),
             _p: PhantomData,
         }
     }
 }
 
-macro_rules! guard_setters {
-    ($($method:ident : $id:ty),+) => {
-        impl CommandBuilder {
-            $(pub fn $method<I: Into<$id>>(mut self, ids: impl IntoIterator<Item = I>) -> Self {
-                self.spec.guard = std::mem::take(&mut self.spec.guard).$method(ids);
-                self
-            })+
-        }
-    };
-}
-guard_setters!(
-    include_users: UserId, include_roles: RoleId, include_channels: ChannelId,
-    include_categories: ChannelId, exclude_users: UserId, exclude_roles: RoleId,
-    exclude_channels: ChannelId, exclude_categories: ChannelId
-);
-
 impl CommandBuilder {
+    fn guard_mut(&mut self) -> &mut Guard {
+        &mut self.spec.guard
+    }
+    guard_setters!();
+
     pub fn arg(mut self, name: &str, ty: ArgType, description: &str) -> Self {
         assert!(valid_name(name), "引数名は小文字で32文字以内: {name}");
         assert!(
@@ -451,8 +440,13 @@ impl CommandBuilder {
 
     /// サービス側で判定する条件。`Err` の文は本人にだけ見える。
     pub fn check(mut self, f: impl Fn(Cmd) -> Result<(), String> + Send + Sync + 'static) -> Self {
-        self.check = Some(Arc::new(f));
+        self.checks.push(Arc::new(f));
         self
+    }
+
+    /// サービス側で判定する条件。断る理由を伝えるなら [`CommandBuilder::check`] を使う。
+    pub fn filter(self, f: impl Fn(&Cmd) -> bool + Send + Sync + 'static) -> Self {
+        self.check(move |cx| if f(&cx) { Ok(()) } else { Err("このコマンドは使えません".into()) })
     }
 
     /// 応答を本人にだけ見せる。
@@ -501,7 +495,7 @@ impl CommandBuilder {
         commands.push(CommandDef {
             spec: self.spec,
             args: self.args.into_iter().map(|(n, _, t)| (n, t)).collect(),
-            check: self.check,
+            checks: self.checks,
             run: Arc::new(move |cx, values| handler.call(cx, values)),
         });
     }

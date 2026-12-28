@@ -1,7 +1,7 @@
 //! Discord に接続する部品。トークンを持つのはこのプロセスだけ。
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -11,7 +11,7 @@ use nekobus::{Ctx, Module, Service};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, mpsc};
 use twilight_gateway::{ConfigBuilder, Intents, Message, MessageSender, Shard, ShardId};
 use twilight_http::{
     Client,
@@ -58,27 +58,12 @@ impl Host {
         self
     }
 
-    /// 受け取るイベントの種類を指定する。
+    /// 既定で受け取らない、特権 Intent を足す(Developer Portal でも有効にする)。
+    ///
+    /// `GUILD_MEMBERS` はメンバーの出入り、`GUILD_PRESENCES` はプレゼンス、`MESSAGE_CONTENT` は本文。
+    /// それ以外は最初から受け取る。
     pub fn intents(mut self, intents: Intents) -> Self {
-        self.intents = intents;
-        self
-    }
-
-    /// メンバーの出入り(Developer Portal でも有効にする)。
-    pub fn members(mut self) -> Self {
-        self.intents |= Intents::GUILD_MEMBERS;
-        self
-    }
-
-    /// プレゼンス(Developer Portal でも有効にする)。
-    pub fn presences(mut self) -> Self {
-        self.intents |= Intents::GUILD_PRESENCES;
-        self
-    }
-
-    /// メッセージの本文(Developer Portal でも有効にする)。
-    pub fn message_content(mut self) -> Self {
-        self.intents |= Intents::MESSAGE_CONTENT;
+        self.intents |= intents;
         self
     }
 
@@ -100,7 +85,8 @@ struct Shared {
     http: Client,
     app_id: OnceCell<u64>,
     regs: Mutex<HashMap<String, Registration>>,
-    durable: Mutex<HashSet<String>>,
+    /// 取りこぼせないイベントとして流す (topic, 中身)。受け手がいなければ NATS が捨てる
+    durable: mpsc::UnboundedSender<(String, String)>,
     sender: Mutex<Option<MessageSender>>,
     presence: Mutex<Option<Value>>,
     #[cfg(feature = "voice")]
@@ -113,19 +99,20 @@ impl Module for Host {
     fn install(self, service: &mut Service) {
         let bot = self.bot;
         let state = bot.state();
-        let _ = state.hosted.set(service.name().to_string());
+        *state.hosted.lock().unwrap() = Some(service.name().to_string());
         let _ = state.ctx.set(service.ctx());
 
         let mut builder = Client::builder().token(self.token.clone()).timeout(Duration::from_secs(30));
         if let Some(proxy) = &self.api_proxy {
             builder = builder.proxy(proxy.clone(), true).ratelimiter(None);
         }
+        let (durable, mut kept) = mpsc::unbounded_channel::<(String, String)>();
         let shared = Arc::new(Shared {
             bot,
             http: builder.build(),
             app_id: OnceCell::new(),
             regs: Mutex::default(),
-            durable: Mutex::new(load_durable(bot)),
+            durable,
             sender: Mutex::new(None),
             presence: Mutex::new(None),
             #[cfg(feature = "voice")]
@@ -161,10 +148,20 @@ impl Module for Host {
             let s = s.clone();
             async move { Ok(s.register(registration).await.map_err(|e| e.to_string())) }
         });
-        // 専用プロセスの場合は queued の順番を保つ
-        if service.name() == "discord" || service.name().starts_with("discord-") {
+        // 専用プロセスの場合は queued の順番を保つ(他の名前なら、使う側で `ordered_jobs` を呼ぶ)
+        if service.name() == bot.default_host() {
             service.ordered_jobs();
         }
+
+        // 保存の確認を待つ間も、イベントの受信は止めない
+        service.spawn(move |ctx| async move {
+            while let Some((topic, data)) = kept.recv().await {
+                if let Err(e) = ctx.emit_durable(&topic, &data).await {
+                    eprintln!("イベント {topic} を保存できません: {e}");
+                }
+            }
+            Ok(())
+        });
 
         let (token, intents, gateway_url) = (self.token, self.intents, self.gateway_url);
         service.spawn(move |ctx| async move {
@@ -184,16 +181,6 @@ impl Module for Host {
             anyhow::bail!("Gateway への接続が終了しました(トークンと特権 Intent を確認してください)")
         });
     }
-}
-
-fn durable_file(bot: Bot) -> String {
-    format!(".nekocord-durable{}{}", if bot.name().is_empty() { "" } else { "-" }, bot.name())
-}
-
-fn load_durable(bot: Bot) -> HashSet<String> {
-    std::fs::read_to_string(durable_file(bot))
-        .map(|s| s.lines().map(str::to_string).collect())
-        .unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -368,19 +355,6 @@ impl Shared {
 
     async fn register(&self, registration: Registration) -> Result<(), ApiError> {
         let service = registration.service.clone();
-        if !registration.durable.is_empty() {
-            let text = {
-                let mut durable = self.durable.lock().unwrap();
-                let before = durable.len();
-                durable.extend(registration.durable.iter().cloned());
-                (durable.len() != before).then(|| durable.iter().cloned().collect::<Vec<_>>().join("\n"))
-            };
-            if let Some(text) = text
-                && let Err(e) = std::fs::write(durable_file(self.bot), text)
-            {
-                eprintln!("取りこぼせないイベントの一覧を保存できません: {e}");
-            }
-        }
         let commands = registration.commands.clone();
         self.regs.lock().unwrap().insert(service.clone(), registration);
         if commands.is_empty() {
@@ -435,12 +409,9 @@ impl Shared {
         }
 
         let topic = self.bot.op(&format!("ev.{kind}"));
-        if let Err(e) = ctx.emit(&topic, &data).await {
-            eprintln!("イベント {kind} を配れません: {e}");
-        }
-        let durable = self.durable.lock().unwrap().contains(&kind);
-        if durable && let Err(e) = ctx.emit_durable(&topic, &data).await {
-            eprintln!("イベント {kind} を保存できません: {e}");
+        match ctx.emit(&topic, &data).await {
+            Ok(()) => _ = self.durable.send((topic, data)),
+            Err(e) => eprintln!("イベント {kind} を配れません: {e}"),
         }
     }
 

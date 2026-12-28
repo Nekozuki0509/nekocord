@@ -14,9 +14,9 @@ fn secs(n: u64) -> Duration {
 
 async fn restart(cx: Cmd) -> anyhow::Result<()> {
     choose!(cx.reply("再起動しますか？").include_users([cx.user.id]).timeout(secs(20)), {
-        danger("今すぐ") as press => { press.update_message("再起動します").await?; }
-        secondary("やめる") as press => { press.update_message("やめました").await?; }
-        timeout => { cx.edit_reply("時間切れです").await?; }
+        danger("今すぐ") as press => { press.set_message("再起動します").await?; }
+        secondary("やめる") as press => { press.set_message("やめました").await?; }
+        timeout => { cx.set_reply("時間切れです").await?; }
     });
     Ok(())
 }
@@ -26,7 +26,7 @@ async fn join(cx: Cmd) -> anyhow::Result<()> {
     collect!(cx.reply("募集中").timeout(secs(20)), {
         success("参加") as press => {
             players.insert(press.user.id);
-            press.update_message(format!("{}人", players.len())).await?;
+            press.set_message(format!("{}人", players.len())).await?;
         }
         primary("締め切る") as press => {
             if press.user.id == cx.user.id { break; }
@@ -41,7 +41,7 @@ async fn join(cx: Cmd) -> anyhow::Result<()> {
 async fn quick(cx: Cmd) -> anyhow::Result<()> {
     choose!(cx.reply("すぐ切れる").timeout(Duration::from_millis(200)), {
         primary("a") as _press => {}
-        timeout => { cx.edit_reply("時間切れです").await?; }
+        timeout => { cx.set_reply("時間切れです").await?; }
     });
     Ok(())
 }
@@ -60,7 +60,7 @@ async fn form(cx: Cmd) -> anyhow::Result<()> {
         primary("開く").opens_modal() as press => {
             let modal = Modal::new("題").short("name", "名前").paragraph("memo", "メモ").optional();
             if let Some(submit) = press.open_modal(modal).timeout(secs(20)).await? {
-                submit.update_message(format!("こんにちは {}", submit.get("name"))).await?;
+                submit.set_message(format!("こんにちは {}", submit.get("name"))).await?;
             }
         }
         timeout => {}

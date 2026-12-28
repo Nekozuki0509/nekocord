@@ -40,6 +40,8 @@ pub struct Mock {
     ready: mpsc::UnboundedReceiver<()>,
     pub commands: mpsc::UnboundedReceiver<Value>,
     overrides: Arc<Mutex<Vec<Responder>>>,
+    /// 最後に届いた接続時の情報
+    pub identify: Arc<Mutex<Value>>,
 }
 
 pub fn message(id: u64, channel: u64, content: &str) -> Value {
@@ -66,12 +68,14 @@ impl Mock {
             }
         });
         let ev = events.clone();
+        let identify: Arc<Mutex<Value>> = Arc::default();
+        let id = identify.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = ws.accept().await {
-                tokio::spawn(serve_ws(stream, ev.subscribe(), ready_tx.clone(), cmd_tx.clone()));
+                tokio::spawn(serve_ws(stream, ev.subscribe(), ready_tx.clone(), cmd_tx.clone(), id.clone()));
             }
         });
-        Self { http: http_addr, gateway: ws_url, requests, events, ready, commands, overrides }
+        Self { http: http_addr, gateway: ws_url, requests, events, ready, commands, overrides, identify }
     }
 
     /// 特定のリクエストへの返事を差し替える。
@@ -185,6 +189,7 @@ async fn serve_ws(
     mut events: broadcast::Receiver<String>,
     ready: mpsc::UnboundedSender<()>,
     commands: mpsc::UnboundedSender<Value>,
+    identify: Arc<Mutex<Value>>,
 ) {
     let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else { return };
     let hello = json!({"op": 10, "d": {"heartbeat_interval": 45000}});
@@ -197,6 +202,7 @@ async fn serve_ws(
                 match value["op"].as_u64() {
                     Some(1) => ws.send(Message::text(json!({"op": 11}).to_string())).await.unwrap(),
                     Some(2) => {
+                        *identify.lock().unwrap() = value["d"].clone();
                         let data = json!({"v": 10, "user": {"id": "1", "username": "bot",
                             "discriminator": "0", "avatar": null, "mfa_enabled": false},
                             "session_id": "s", "resume_gateway_url": "ws://127.0.0.1:1",
