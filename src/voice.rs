@@ -107,17 +107,23 @@ impl Voice {
     pub fn leave(&self) -> Req<()> {
         unit(self.bot, VoiceOp::Leave { guild: self.guild })
     }
+    pub fn set_mute(&self, mute: bool) -> Req<()> {
+        unit(self.bot, VoiceOp::Mute { guild: self.guild, mute })
+    }
     pub fn mute(&self) -> Req<()> {
-        unit(self.bot, VoiceOp::Mute { guild: self.guild, mute: true })
+        self.set_mute(true)
     }
     pub fn unmute(&self) -> Req<()> {
-        unit(self.bot, VoiceOp::Mute { guild: self.guild, mute: false })
+        self.set_mute(false)
+    }
+    pub fn set_deaf(&self, deaf: bool) -> Req<()> {
+        unit(self.bot, VoiceOp::Deafen { guild: self.guild, deaf })
     }
     pub fn deafen(&self) -> Req<()> {
-        unit(self.bot, VoiceOp::Deafen { guild: self.guild, deaf: true })
+        self.set_deaf(true)
     }
     pub fn undeafen(&self) -> Req<()> {
-        unit(self.bot, VoiceOp::Deafen { guild: self.guild, deaf: false })
+        self.set_deaf(false)
     }
 
     fn start(&self, source: Source, queue: bool) -> Req<Track> {
@@ -177,11 +183,14 @@ impl Track {
     fn op(&self, op: TrackOp) -> Req<()> {
         unit(self.bot, VoiceOp::Track { id: self.id.clone(), op })
     }
+    pub fn set_paused(&self, paused: bool) -> Req<()> {
+        self.op(if paused { TrackOp::Pause } else { TrackOp::Resume })
+    }
     pub fn pause(&self) -> Req<()> {
-        self.op(TrackOp::Pause)
+        self.set_paused(true)
     }
     pub fn resume(&self) -> Req<()> {
-        self.op(TrackOp::Resume)
+        self.set_paused(false)
     }
     pub fn stop(&self) -> Req<()> {
         self.op(TrackOp::Stop)

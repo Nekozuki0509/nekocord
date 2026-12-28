@@ -83,8 +83,10 @@ impl<T: 'static, K: Composes> Req<T, K> {
         self
     }
 
+    /// ボタンや選択メニューの行。[`Bot::row`](crate::Bot::row) や [`Bot::panel`](crate::Bot::panel) を渡す。
     pub fn components(self, rows: impl serde::Serialize) -> Self {
-        self.set("components", rows)
+        let rows = serde_json::to_value(rows).unwrap_or(Value::Null);
+        self.set("components", crate::ui::flat_rows(rows))
     }
 
     pub fn sticker(self, id: StickerId) -> Self {

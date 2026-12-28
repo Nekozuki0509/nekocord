@@ -96,6 +96,9 @@ async fn all_admin_operations() {
         hook.send("s").username("u").avatar_url("https://x").thread(9u64);
         hook.message(3u64).fetch(); hook.message(3u64).set_content("c"); hook.message(3u64).delete();
 
+        g.set_widget_enabled(true); ch.set_archived(true); ch.set_locked(false); msg.set_pinned(true);
+        msg.set_pinned(false); m.set_mute(true); m.set_deaf(false); m.set_suppress(true);
+        g.auto_mod_rule(8u64).set_enabled(true); bot.me().set_suppress_in(1u64, true);
         m.fetch(); m.nick(); m.roles(); m.set_nick("n"); m.mute(); m.unmute(); m.deafen(); m.undeafen();
         m.timeout(mins(10)); m.untimeout(); m.move_to(2u64); m.disconnect(); m.add_role(5u64);
         m.remove_role(5u64); m.set_roles([5u64]); m.kick(); m.ban().delete_messages(days(1));

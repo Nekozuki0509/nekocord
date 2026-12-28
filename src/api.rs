@@ -277,11 +277,14 @@ impl GuildRef {
     pub fn widget_settings(&self) -> Req<WidgetSettings> {
         model(self.bind_in(), Get, self.path("/widget"))
     }
+    pub fn set_widget_enabled(&self, enabled: bool) -> Req<()> {
+        patch(self.bot, self.path("/widget"), "enabled", enabled)
+    }
     pub fn enable_widget(&self) -> Req<()> {
-        patch(self.bot, self.path("/widget"), "enabled", true)
+        self.set_widget_enabled(true)
     }
     pub fn disable_widget(&self) -> Req<()> {
-        patch(self.bot, self.path("/widget"), "enabled", false)
+        self.set_widget_enabled(false)
     }
     pub fn welcome_screen(&self) -> Req<WelcomeScreen> {
         model(self.bind_in(), Get, self.path("/welcome-screen"))
@@ -860,17 +863,23 @@ impl ChannelRef {
     pub fn members(&self) -> Req<Vec<ThreadMember>> {
         model(self.bind_in(), Get, self.path("/thread-members"))
     }
+    pub fn set_archived(&self, archived: bool) -> Req<()> {
+        patch(self.bot, self.path(""), "archived", archived)
+    }
     pub fn archive(&self) -> Req<()> {
-        patch(self.bot, self.path(""), "archived", true)
+        self.set_archived(true)
     }
     pub fn unarchive(&self) -> Req<()> {
-        patch(self.bot, self.path(""), "archived", false)
+        self.set_archived(false)
+    }
+    pub fn set_locked(&self, locked: bool) -> Req<()> {
+        patch(self.bot, self.path(""), "locked", locked)
     }
     pub fn lock(&self) -> Req<()> {
-        patch(self.bot, self.path(""), "locked", true)
+        self.set_locked(true)
     }
     pub fn unlock(&self) -> Req<()> {
-        patch(self.bot, self.path(""), "locked", false)
+        self.set_locked(false)
     }
     pub fn public_archived_threads(&self) -> Req<ThreadList> {
         model(self.bind_in(), Get, self.path("/threads/archived/public"))
@@ -954,7 +963,7 @@ impl MessageRef {
     }
     /// `[]` でボタンを消す。
     pub fn set_components(&self, rows: impl IntoIterator<Item = Value>) -> Req<()> {
-        patch(self.bot, self.path(""), "components", rows.into_iter().collect::<Vec<_>>())
+        patch(self.bot, self.path(""), "components", crate::ui::flat_rows(rows.into_iter().collect()))
     }
     pub fn suppress_embeds(&self) -> Req<()> {
         patch(self.bot, self.path(""), "flags", 1 << 2)
@@ -966,11 +975,15 @@ impl MessageRef {
     pub fn crosspost(&self) -> Req<()> {
         unit(self.bot, Post, self.path("/crosspost"))
     }
+    pub fn set_pinned(&self, pinned: bool) -> Req<()> {
+        let method = if pinned { Put } else { Delete };
+        unit(self.bot, method, format!("channels/{}/messages/pins/{}", self.channel_id, self.id))
+    }
     pub fn pin(&self) -> Req<()> {
-        unit(self.bot, Put, format!("channels/{}/messages/pins/{}", self.channel_id, self.id))
+        self.set_pinned(true)
     }
     pub fn unpin(&self) -> Req<()> {
-        unit(self.bot, Delete, format!("channels/{}/messages/pins/{}", self.channel_id, self.id))
+        self.set_pinned(false)
     }
     pub fn react(&self, emoji: impl ReactionEmoji) -> Req<()> {
         unit(self.bot, Put, self.path(&format!("/reactions/{}/@me", emoji.code())))
@@ -1119,17 +1132,23 @@ impl MemberRef {
     pub fn set_nick(&self, nick: impl OptStr) -> Req<()> {
         self.set("nick", nick.opt())
     }
+    pub fn set_mute(&self, mute: bool) -> Req<()> {
+        self.set("mute", mute)
+    }
     pub fn mute(&self) -> Req<()> {
-        self.set("mute", true)
+        self.set_mute(true)
     }
     pub fn unmute(&self) -> Req<()> {
-        self.set("mute", false)
+        self.set_mute(false)
+    }
+    pub fn set_deaf(&self, deaf: bool) -> Req<()> {
+        self.set("deaf", deaf)
     }
     pub fn deafen(&self) -> Req<()> {
-        self.set("deaf", true)
+        self.set_deaf(true)
     }
     pub fn undeafen(&self) -> Req<()> {
-        self.set("deaf", false)
+        self.set_deaf(false)
     }
     pub fn timeout(&self, duration: Duration) -> Req<()> {
         self.set("communication_disabled_until", Timestamp::from(SystemTime::now() + duration))
@@ -1163,11 +1182,14 @@ impl MemberRef {
         model(Bind::guild(self.bot, self.guild_id), Get, self.voice_path())
     }
     /// ステージで聞き手にする。
+    pub fn set_suppress(&self, suppress: bool) -> Req<()> {
+        patch(self.bot, self.voice_path(), "suppress", suppress)
+    }
     pub fn suppress(&self) -> Req<()> {
-        patch(self.bot, self.voice_path(), "suppress", true)
+        self.set_suppress(true)
     }
     pub fn unsuppress(&self) -> Req<()> {
-        patch(self.bot, self.voice_path(), "suppress", false)
+        self.set_suppress(false)
     }
 }
 
@@ -1324,11 +1346,14 @@ impl RuleRef {
     pub fn fetch(&self) -> Req<AutoModRule> {
         model(Bind::guild(self.bot, self.guild_id), Get, self.path())
     }
+    pub fn set_enabled(&self, enabled: bool) -> Req<()> {
+        patch(self.bot, self.path(), "enabled", enabled)
+    }
     pub fn enable(&self) -> Req<()> {
-        patch(self.bot, self.path(), "enabled", true)
+        self.set_enabled(true)
     }
     pub fn disable(&self) -> Req<()> {
-        patch(self.bot, self.path(), "enabled", false)
+        self.set_enabled(false)
     }
     pub fn delete(&self) -> Req<()> {
         unit(self.bot, Delete, self.path())
@@ -1373,11 +1398,14 @@ impl Me {
         let guild = guild.into();
         model(Bind::guild(self.0, guild), Get, format!("guilds/{guild}/voice-states/@me"))
     }
+    pub fn set_suppress_in(&self, guild: impl Into<GuildId>, suppress: bool) -> Req<()> {
+        patch(self.0, format!("guilds/{}/voice-states/@me", guild.into()), "suppress", suppress)
+    }
     pub fn suppress_in(&self, guild: impl Into<GuildId>) -> Req<()> {
-        patch(self.0, format!("guilds/{}/voice-states/@me", guild.into()), "suppress", true)
+        self.set_suppress_in(guild, true)
     }
     pub fn unsuppress_in(&self, guild: impl Into<GuildId>) -> Req<()> {
-        patch(self.0, format!("guilds/{}/voice-states/@me", guild.into()), "suppress", false)
+        self.set_suppress_in(guild, false)
     }
 }
 
