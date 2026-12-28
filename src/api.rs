@@ -3,7 +3,7 @@
 use std::{time::Duration, time::SystemTime};
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
@@ -71,7 +71,7 @@ fn values(bot: Bot, method: Method, path: impl Into<String>) -> Req<Vec<Value>> 
 // ───────────── 他のモデル ─────────────
 
 /// サーバーかアプリの絵文字。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmojiRef {
     pub(crate) bot: Bot,
     /// アプリの絵文字なら `None`
@@ -79,14 +79,14 @@ pub struct EmojiRef {
     pub id: EmojiId,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Emoji {
     pub id: EmojiId,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub animated: bool,
-    #[serde(skip)]
+    #[serde(rename = "_ref", default)]
     pub(crate) r: EmojiRef,
 }
 impl std::ops::Deref for Emoji {
@@ -108,14 +108,14 @@ impl Emoji {
 }
 
 /// Webhook。送信にはトークンが必要。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WebhookRef {
     pub(crate) bot: Bot,
     pub id: WebhookId,
     pub token: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Webhook {
     pub id: WebhookId,
     #[serde(default)]
@@ -124,7 +124,7 @@ pub struct Webhook {
     pub channel_id: Option<ChannelId>,
     #[serde(default)]
     pub token: Option<String>,
-    #[serde(skip)]
+    #[serde(rename = "_ref", default)]
     pub(crate) r: WebhookRef,
 }
 impl std::ops::Deref for Webhook {
@@ -139,7 +139,7 @@ impl Model for Webhook {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Invite {
     pub code: String,
     #[serde(default)]
@@ -155,7 +155,7 @@ impl Model for Invite {
     fn bind(&mut self, _: Bind) {}
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct BanEntry {
     #[serde(default)]
     pub reason: Option<String>,
@@ -167,7 +167,7 @@ impl Model for BanEntry {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ThreadList {
     #[serde(default)]
     pub threads: Vec<Channel>,

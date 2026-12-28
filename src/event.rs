@@ -6,7 +6,7 @@ use std::{
 };
 
 use futures::{FutureExt, future::BoxFuture};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -34,7 +34,7 @@ fn model<T: for<'de> Deserialize<'de> + Model>(bot: Bot, json: &str) -> serde_js
 
 macro_rules! wrapper {
     ($($name:ident($inner:ty) = $kind:literal, |$s:ident| $scope:expr;)+) => {$(
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Serialize, Deserialize)]
         pub struct $name(pub $inner);
         impl Deref for $name {
             type Target = $inner;
@@ -90,10 +90,10 @@ wrapper! {
 macro_rules! record {
     ($($(#[$m:meta])* $name:ident = $kind:literal { $($(#[$fm:meta])* $field:ident : $ty:ty),+ $(,)? } |$s:ident| $scope:expr;)+) => {$(
         $(#[$m])*
-        #[derive(Clone, Debug, Deserialize)]
+        #[derive(Clone, Debug, Serialize, Deserialize)]
         pub struct $name {
             $($(#[$fm])* pub $field: $ty,)+
-            #[serde(skip)]
+            #[serde(rename = "_bot", default)]
             pub bot: Bot,
         }
         impl Event for $name {
@@ -189,7 +189,7 @@ bind_fields! {
 /// 項目をそのまま持つイベント。
 macro_rules! raw {
     ($($name:ident = $kind:literal),+ $(,)?) => {$(
-        #[derive(Clone, Debug)]
+        #[derive(Clone, Debug, Serialize, Deserialize)]
         pub struct $name {
             pub data: Value,
             pub bot: Bot,

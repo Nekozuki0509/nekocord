@@ -72,6 +72,20 @@ ch.send("追放する人を選んでください").components([menu, BOT.row([sk
 
 コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `BOT.named("sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
 
+## データをサービス間で渡す
+
+`Member`、`Message`、`Role`、`MemberRef`、イベントなどは、そのまま `call` や `send` で渡せて、受け取った側でもメソッドで操作できる。
+
+```rust,ignore
+service.handle("kick", |_, member: Member| async move {
+    member.kick().await?;
+    Ok(())
+});
+```
+
+受け取る側も `service.add(BOT)` しておく(2つ目の bot なら同じ名前の `BOT.named(..)`)。`Cmd` と `Press` は渡せない。
+`Webhook` はトークンも一緒に渡る。
+
 ## ビルドと実行に必要なもの
 
 - 音声(`voice` フィーチャー、既定で有効)は、ビルドに libopus か cmake が必要

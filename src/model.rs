@@ -141,7 +141,7 @@ impl<'de> Deserialize<'de> for Permissions {
 macro_rules! refs {
     ($($(#[$m:meta])* $name:ident { $($field:ident : $ty:ty),+ })+) => {$(
         $(#[$m])*
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
         pub struct $name {
             pub(crate) bot: Bot,
             $(pub $field: $ty,)+
@@ -189,7 +189,8 @@ macro_rules! data {
             /// ここにない項目
             #[serde(flatten)]
             pub extra: Map<String, Value>,
-            #[serde(skip)]
+            /// 操作先。サービス間で渡しても操作できるように、データと一緒に送る
+            #[serde(rename = "_ref", default)]
             pub(crate) r: $r,
         }
         impl Deref for $name {

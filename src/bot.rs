@@ -1,7 +1,7 @@
 //! 操作の入口 `BOT` と、botごとの状態。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex, OnceLock},
     time::Duration,
 };
@@ -20,6 +20,30 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct Bot {
     name: &'static str,
+}
+
+// `name` が `&'static str` なので手で実装する。名前は種類が少ないので、初めて見たものだけを保持し続ける
+impl serde::Serialize for Bot {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Bot {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        static NAMES: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Default::default);
+        let name = <String as serde::Deserialize>::deserialize(d)?;
+        if name.is_empty() {
+            return Ok(BOT);
+        }
+        let mut names = NAMES.lock().unwrap();
+        if let Some(known) = names.get(name.as_str()) {
+            return Ok(Bot { name: known });
+        }
+        let leaked: &'static str = Box::leak(name.into_boxed_str());
+        names.insert(leaked);
+        Ok(Bot { name: leaked })
+    }
 }
 
 pub const BOT: Bot = Bot { name: "" };

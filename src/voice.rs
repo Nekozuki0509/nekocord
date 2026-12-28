@@ -81,14 +81,14 @@ fn unit(bot: Bot, op: VoiceOp) -> Req<()> {
 }
 
 /// サーバーの音声接続。`guild.voice()`
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Voice {
     bot: Bot,
     guild: GuildId,
 }
 
 /// 再生中または待機中の音声。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Track {
     bot: Bot,
     pub id: String,
