@@ -103,13 +103,6 @@ fn rows(items: Vec<Value>) -> Vec<Value> {
     items.chunks(5).map(|c| json!({"type": 1, "components": c})).collect()
 }
 
-/// 再起動後も押せるパネル用のボタン。
-pub trait PanelButton: Clone + Send + Sync + 'static {
-    /// ボタンを区別する文字列(変えると、送信済みのボタンが動かなくなる)
-    fn id(&self) -> String;
-    fn button(&self) -> Button;
-}
-
 /// 埋め込み。
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Embed {
@@ -1101,41 +1094,6 @@ fn component_id(bot: Bot, name: &str, key: &str, modal: bool) -> Result<String, 
 
 // ───────────── 振り分け ─────────────
 
-pub(crate) type PanelHandler =
-    Arc<dyn Fn(Press, String) -> Option<BoxFuture<'static, anyhow::Result<()>>> + Send + Sync>;
-
-/// パネル用ボタンの登録。
-#[must_use = ".handle(f) で登録します"]
-pub struct Panel<T> {
-    bot: Bot,
-    buttons: Vec<T>,
-    allow: Allow,
-}
-
-impl<T: PanelButton> Panel<T> {
-    fn allow_mut(&mut self) -> &mut Allow {
-        &mut self.allow
-    }
-    allow_setters!();
-
-    pub fn handle<F, Fut, Er>(self, f: F)
-    where
-        F: Fn(Press, T) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(), Er>> + Send + 'static,
-        Er: Into<anyhow::Error>,
-    {
-        let (buttons, allow) = (self.buttons, self.allow);
-        self.bot.state().panels.lock().unwrap().push(Arc::new(move |press, id| {
-            let button = buttons.iter().find(|b| b.id() == id)?.clone();
-            if !allow.allows(&press) {
-                return Some(refuse(press).boxed());
-            }
-            let fut = f(press, button);
-            Some(async move { fut.await.map_err(Into::into) }.boxed())
-        }));
-    }
-}
-
 impl Bot {
     /// 再起動後も動くボタンや選択メニューの処理。[`Component`] を参照。
     ///
@@ -1169,25 +1127,6 @@ impl Bot {
         }
     }
 
-    /// パネル用のボタンを登録する。
-    pub fn buttons<T: PanelButton>(self, buttons: impl IntoIterator<Item = T>) -> Panel<T> {
-        Panel { bot: self, buttons: buttons.into_iter().collect(), allow: Allow::default() }
-    }
-
-    /// パネル用のボタンの部品。`ch.send("..").components(BOT.panel(ALL)?)`
-    pub fn panel<T: PanelButton>(self, buttons: impl IntoIterator<Item = T>) -> Result<Vec<Value>, ApiError> {
-        let service = self.ctx()?.name().to_string();
-        let buttons = buttons
-            .into_iter()
-            .map(|b| {
-                let button = b.button();
-                let flags = if button.modal { "bm" } else { "b" };
-                button.json(format!("{service}:{flags}:{}", b.id()))
-            })
-            .collect();
-        Ok(rows(buttons))
-    }
-
     pub(crate) async fn run_component(self, data: Value, deferred: Deferred) {
         let press = Press::new(self, &data, deferred);
         let mut parts = press.custom_id.splitn(3, ':');
@@ -1208,25 +1147,14 @@ impl Bot {
             return;
         }
 
-        if flags.starts_with('c') {
-            let (name, key) = rest.split_once(':').unwrap_or((rest, ""));
-            let handler = self.state().components.lock().unwrap().get(name).cloned();
-            let Some(handler) = handler else {
-                let _ = press.reply_private("この操作は使えません").await;
-                return;
-            };
-            let run = handler(press.clone(), key.to_string());
-            self.run_registered(name.to_string(), run, data, deferred).await;
-            return;
-        }
-
-        let id = rest.to_string();
-        let panels = self.state().panels.lock().unwrap().clone();
-        let Some(run) = panels.iter().find_map(|p| p(press.clone(), id.clone())) else {
-            let _ = press.reply_private("このボタンは使えません").await;
+        let (name, key) = rest.split_once(':').unwrap_or((rest, ""));
+        let handler = self.state().components.lock().unwrap().get(name).cloned();
+        let Some(handler) = handler.filter(|_| flags.starts_with('c')) else {
+            let _ = press.reply_private("この操作は使えません").await;
             return;
         };
-        self.run_registered(id, run, data, deferred).await;
+        let run = handler(press.clone(), key.to_string());
+        self.run_registered(name.to_string(), run, data, deferred).await;
     }
 
     /// 登録した処理を実行し、失敗は `on_error` に渡す。

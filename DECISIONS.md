@@ -51,3 +51,6 @@ Discord がアプリからのサーバー作成を廃止した(2025年)ため、
 - 期間は `Duration` で受け取る
 - 書き換えは `set_*`(`set_content`、`set_reply`、`set_message`)
 - 応答とイベントには型を付ける。未対応の項目は `extra` に入る。JSON のままなのは、中身が種類ごとに違う `InteractionCreate` と、`BOT.raw`、メッセージの `embeds` / `components`、監査ログの変更前後の値など
+- 同じことをする書き方は1つにする。状態は `set_status(Status::..)`、返信は2回目以降も `cx.reply`、メッセージは `BOT.channel(ch).message(id)`、再起動後も動くボタンは `BOT.component`
+- 用途が違うものは両方置く。`create_text` などと `create_channel(kind)`、`dm` と `dm_channel`、`name()` などと `fetch()`、コマンドの `filter` と `check`(断る理由を返す)
+- オン・オフの操作は動詞の対(`mute` / `unmute`)、設定値は `bool`(`set_nsfw`)

@@ -295,7 +295,6 @@ async fn voice_and_gateway(guild: GuildRef) -> Result<(), ApiError> {
     track.stop().await?;
     vc.leave().await?;
 
-    BOT.set_online().await?;
     BOT.set_status(Status::Dnd).await?;
     BOT.set_playing("Minecraft").await?;
     guild.request_members().query("").await?;

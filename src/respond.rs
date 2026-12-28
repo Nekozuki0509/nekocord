@@ -173,11 +173,6 @@ impl Cmd {
         self.respond(true, content)
     }
 
-    /// 追加のメッセージ。
-    pub fn send(&self, content: impl Into<String>) -> Req<Message, Send> {
-        self.reply(content)
-    }
-
     /// 最初の返信を書き換える。
     pub fn set_reply(&self, content: impl Into<String>) -> Req<Message, Send> {
         let bind = Bind { bot: self.bot, guild: self.guild_id };

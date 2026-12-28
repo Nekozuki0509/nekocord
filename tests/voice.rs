@@ -32,7 +32,7 @@ async fn presence_members_and_voice() {
     let d = command(&mut mock, 3).await;
     assert_eq!(d["activities"][0]["name"], "Minecraft");
     assert_eq!(d["status"], "online");
-    bot.set_idle().await.unwrap();
+    bot.set_status(nekocord::Status::Idle).await.unwrap();
     let d = command(&mut mock, 3).await;
     assert_eq!(d["status"], "idle");
     assert_eq!(d["activities"][0]["name"], "Minecraft", "前の内容が残る");

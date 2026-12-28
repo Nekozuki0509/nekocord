@@ -12,7 +12,7 @@ use crate::{
     ApiError, ChannelId, ChannelRef, GuildId, GuildRef, MessageId, MessageRef, UserId, UserRef,
     command::CommandDef,
     event::{ErrorHandler, EventReg},
-    ui::{ComponentHandler, PanelHandler, Waiter},
+    ui::{ComponentHandler, Waiter},
     wire::{Action, ActionReply},
 };
 
@@ -61,7 +61,6 @@ pub(crate) struct BotState {
     /// イベントの一時的な待ち受け。true を返したら外す
     taps: Mutex<Vec<(&'static str, Tap)>>,
     pub waiters: Mutex<HashMap<String, Waiter>>,
-    pub panels: Mutex<Vec<PanelHandler>>,
     /// 名前で引く操作の処理(`BOT.component`)
     pub components: Mutex<HashMap<String, ComponentHandler>>,
 }
@@ -147,7 +146,7 @@ impl Bot {
         UserRef { bot: self, id: id.into() }
     }
 
-    pub fn message(self, channel: impl Into<ChannelId>, id: impl Into<MessageId>) -> MessageRef {
+    pub(crate) fn message(self, channel: impl Into<ChannelId>, id: impl Into<MessageId>) -> MessageRef {
         MessageRef { bot: self, channel_id: channel.into(), id: id.into() }
     }
 }

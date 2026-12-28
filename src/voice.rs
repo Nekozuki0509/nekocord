@@ -236,18 +236,6 @@ impl Bot {
         };
         gateway(self, PRESENCE).set("status", status)
     }
-    pub fn set_online(self) -> Req<()> {
-        self.set_status(Status::Online)
-    }
-    pub fn set_idle(self) -> Req<()> {
-        self.set_status(Status::Idle)
-    }
-    pub fn set_dnd(self) -> Req<()> {
-        self.set_status(Status::Dnd)
-    }
-    pub fn set_invisible(self) -> Req<()> {
-        self.set_status(Status::Invisible)
-    }
     /// 「〇〇 をプレイ中」。`None` で消す。
     pub fn set_playing(self, name: impl crate::OptStr) -> Req<()> {
         let activities: Vec<Value> =

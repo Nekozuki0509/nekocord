@@ -59,10 +59,10 @@ async fn main() -> anyhow::Result<()> {
 async fn buttons(cx: Cmd) -> anyhow::Result<()> {
     let ok = cx.confirm("続けますか？").include_users([cx.user.id]).timeout(secs(30)).await?;
     if !ok {
-        cx.send("やめました").await?;
+        cx.reply("やめました").await?;
         return Ok(());
     }
-    choose!(cx.send("どちらにしますか？").timeout(secs(30)), {
+    choose!(cx.reply("どちらにしますか？").timeout(secs(30)), {
         primary("左") as press => {
             press.set_message("左を選びました").await?;
         }
@@ -70,7 +70,7 @@ async fn buttons(cx: Cmd) -> anyhow::Result<()> {
             press.set_message("右を選びました").await?;
         }
         timeout => {
-            cx.send("時間切れです").await?;
+            cx.reply("時間切れです").await?;
         }
     });
     Ok(())
@@ -185,6 +185,6 @@ async fn persist(cx: Cmd) -> anyhow::Result<()> {
     let key = cx.user.id.to_string();
     let menu = BOT.select("check.pick", &key).options(&["りんご", "みかん"], |s| *s)?;
     let close = BOT.button("check.close", &key, Button::danger("閉じる"))?;
-    cx.send("bot を再起動してから操作してください").components([menu, BOT.row([close])]).await?;
+    cx.reply("bot を再起動してから操作してください").components([menu, BOT.row([close])]).await?;
     Ok(())
 }
