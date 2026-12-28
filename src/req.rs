@@ -148,7 +148,7 @@ impl<T: 'static, K> Req<T, K> {
         Action::Http(HttpRequest {
             method: self.method,
             path: self.full_path(),
-            body: self.body_value().map(|v| v.to_string()),
+            body: self.body_value(),
             files: self.files.clone(),
             form_fields: self.form_fields,
             reason: self.reason.clone(),

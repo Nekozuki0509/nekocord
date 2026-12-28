@@ -23,8 +23,7 @@ pub struct HttpRequest {
     pub method: Method,
     /// 先頭の `/` なし。クエリを含む。
     pub path: String,
-    /// JSON
-    pub body: Option<String>,
+    pub body: Option<serde_json::Value>,
     pub files: Vec<FilePart>,
     /// 添付があるときのフォーム形式。true なら `body` の項目を直接フォームの欄にする
     pub form_fields: bool,

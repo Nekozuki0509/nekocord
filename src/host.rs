@@ -214,13 +214,14 @@ fn method(m: Method) -> HttpMethod {
     }
 }
 
-fn form(body: Option<&str>, files: &[FilePart], fields: bool) -> Result<Form, ApiError> {
+fn form(body: Option<&Value>, files: &[FilePart], fields: bool) -> Result<Form, ApiError> {
     let mut form = Form::new();
     if let Some(body) = body {
         if fields {
-            let map: serde_json::Map<String, Value> =
-                serde_json::from_str(body).map_err(|e| ApiError::Invalid(e.to_string()))?;
-            for (key, value) in map {
+            let Value::Object(map) = body else {
+                return Err(ApiError::Invalid("フォームの本文はオブジェクトにしてください".into()));
+            };
+            for (key, value) in map.clone() {
                 let text = match value {
                     Value::String(s) => s,
                     other => other.to_string(),
@@ -228,7 +229,7 @@ fn form(body: Option<&str>, files: &[FilePart], fields: bool) -> Result<Form, Ap
                 form = form.part(key.as_bytes(), text.as_bytes());
             }
         } else {
-            form = form.json_part(b"payload_json", body.as_bytes());
+            form = form.json_part(b"payload_json", body.to_string().as_bytes());
         }
     }
     for (i, file) in files.iter().enumerate() {
@@ -261,9 +262,9 @@ impl Shared {
     async fn raw(&self, request: HttpRequest) -> ActionReply {
         let mut builder = RequestBuilder::raw(method(request.method), request.path);
         if !request.files.is_empty() {
-            builder = builder.form(form(request.body.as_deref(), &request.files, request.form_fields)?);
+            builder = builder.form(form(request.body.as_ref(), &request.files, request.form_fields)?);
         } else if let Some(body) = request.body {
-            builder = builder.body(body.into_bytes());
+            builder = builder.body(body.to_string().into_bytes());
         }
         if let Some(reason) = &request.reason {
             let encoded = utf8_percent_encode(reason, NON_ALPHANUMERIC).to_string();
@@ -278,15 +279,8 @@ impl Shared {
     }
 
     async fn call(&self, method: Method, path: String, body: Option<Value>) -> ActionReply {
-        self.raw(HttpRequest {
-            method,
-            path,
-            body: body.map(|v| v.to_string()),
-            files: Vec::new(),
-            form_fields: false,
-            reason: None,
-        })
-        .await
+        self.raw(HttpRequest { method, path, body, files: Vec::new(), form_fields: false, reason: None })
+            .await
     }
 
     async fn app_id(&self) -> Result<u64, ApiError> {
@@ -508,16 +502,12 @@ impl Shared {
             // 入力補完
             Some(4) => {
                 let service = data["data"]["name"].as_str().unwrap_or_default().to_string();
-                let choices: Vec<(String, String)> = ctx
+                let choices: Vec<(String, Value)> = ctx
                     .call_timeout(&service, &self.bot.op("autocomplete"), &json, Duration::from_millis(2500))
                     .await
                     .unwrap_or_default();
-                let choices: Vec<Value> = choices
-                    .into_iter()
-                    .map(|(name, value)| {
-                        json!({"name": name, "value": serde_json::from_str::<Value>(&value).unwrap_or_default()})
-                    })
-                    .collect();
+                let choices: Vec<Value> =
+                    choices.into_iter().map(|(name, value)| json!({"name": name, "value": value})).collect();
                 let body = json!({"type": 8, "data": {"choices": choices}});
                 self.call(Method::Post, callback, Some(body)).await.map(drop)
             }

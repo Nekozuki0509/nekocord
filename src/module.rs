@@ -114,7 +114,7 @@ impl Bot {
         self.report(HandlerError { name, error, interaction: Some(cx) }).await;
     }
 
-    async fn complete(self, data: Value) -> anyhow::Result<Vec<(String, String)>> {
+    async fn complete(self, data: Value) -> anyhow::Result<Vec<(String, Value)>> {
         let sub = data["data"]["options"][0].clone();
         let options = sub["options"].as_array().cloned().unwrap_or_default();
         let Some(focused) = options.iter().find(|o| o["focused"] == true).cloned() else {
@@ -148,7 +148,7 @@ impl Bot {
             input,
         })
         .await?;
-        Ok(choices.into_iter().map(|(n, v)| (n, v.to_string())).collect())
+        Ok(choices)
     }
 
     async fn interaction(self, call: InteractionCall) {
