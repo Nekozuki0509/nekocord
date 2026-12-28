@@ -73,6 +73,20 @@ ch.send("追放する人を選んでください").components([menu, BOT.row([sk
 1つ目の引数はプロジェクト名で、全プロセスで同じ値にする。コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `BOT.named("sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
 接続役のサービス名を変えるなら、処理側で `BOT.hosted_by("名前")` を `service.add(BOT)` より前に呼び、接続役では `service.ordered_jobs()` も呼ぶ(`.queued()` の順番を保つため)。
 
+## 他のサービスを呼ぶ
+
+処理の中から、そのまま呼べる(型の作り方は nekobus の README)。
+
+```rust,ignore
+async fn call(cx: Cmd) -> anyhow::Result<()> {
+    let text = cx.request(&Greet { name: "ねこ".into() }).await?; // 返事を待つ
+    cx.reply(text).await?;
+    Ok(())
+}
+```
+
+`submit`(ジョブ)、`publish`(イベント)、`notify`(管理者への知らせ)も同じ。`Cmd` と `Press` のほか、イベントの処理などでは `BOT.request(..)` のように使う。`service.add(BOT)` より前には使えない。
+
 ## 管理者への知らせ
 
 ```rust,ignore

@@ -4,6 +4,7 @@
 
 mod api;
 mod bot;
+mod call;
 mod command;
 mod error;
 mod event;
