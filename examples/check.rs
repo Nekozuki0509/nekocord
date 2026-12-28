@@ -41,6 +41,17 @@ async fn main() -> anyhow::Result<()> {
         .arg("channel", Type::CHANNEL.include_kinds([ChannelKind::Voice]), "参加先")
         .handle(play);
 
+    BOT.command("persist", "再起動後も動くボタンとメニュー").guild(guild).handle(persist);
+    // 処理は起動時に登録する。部品はコマンドの実行時に作る
+    BOT.component("check.pick").handle(|press: Press, key: String| async move {
+        press.reply_private(format!("{key}: {}", press.values.join(", "))).await?;
+        anyhow::Ok(())
+    });
+    BOT.component("check.close").handle(|press: Press, key: String| async move {
+        press.update_message(format!("{key} を閉じました")).await?;
+        anyhow::Ok(())
+    });
+
     service.add(BOT);
     service.run().await
 }
@@ -167,5 +178,13 @@ async fn play(cx: Cmd, channel: ChannelId) -> anyhow::Result<()> {
     track.wait_end().await?;
     voice.leave().await?;
     cx.reply("再生して退出しました").await?;
+    Ok(())
+}
+
+async fn persist(cx: Cmd) -> anyhow::Result<()> {
+    let key = cx.user.id.to_string();
+    let menu = BOT.select("check.pick", &key).options(&["りんご", "みかん"], |s| *s)?;
+    let close = BOT.button("check.close", &key, Button::danger("閉じる"))?;
+    cx.send("bot を再起動してから操作してください").components([menu, BOT.row([close])]).await?;
     Ok(())
 }

@@ -12,7 +12,7 @@ use crate::{
     ApiError, ChannelId, ChannelRef, GuildId, GuildRef, MessageId, MessageRef, UserId, UserRef,
     command::CommandDef,
     event::{ErrorHandler, EventReg},
-    ui::{PanelHandler, Waiter},
+    ui::{ComponentHandler, PanelHandler, Waiter},
     wire::{Action, ActionReply},
 };
 
@@ -38,6 +38,8 @@ pub(crate) struct BotState {
     taps: Mutex<Vec<(&'static str, Tap)>>,
     pub waiters: Mutex<HashMap<String, Waiter>>,
     pub panels: Mutex<Vec<PanelHandler>>,
+    /// 名前で引く操作の処理(`BOT.component`)
+    pub components: Mutex<HashMap<String, ComponentHandler>>,
 }
 
 pub(crate) type Tap = Box<dyn FnMut(&str) -> bool + Send>;

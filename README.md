@@ -44,6 +44,25 @@ async fn hello(cx: Cmd) -> anyhow::Result<()> {
 
 書き方の全体は [examples/tour.rs](examples/tour.rs) にまとめてある。
 
+## 再起動後も動くボタンと選択メニュー
+
+処理は起動時に名前で登録し、部品は実行時に組み立てる。`custom_id` に名前とキーが入るので、bot 側は何も覚えない。
+
+```rust,ignore
+BOT.component("wolf.kick").handle(|press: Press, game_id: String| async move {
+    // 選ばれた値は press.values。状態は game_id で DB から読む
+    anyhow::Ok(())
+});
+
+let menu = BOT.select("wolf.kick", &game_id).options(&alive, |p| (p.name.clone(), p.id.to_string()))?;
+let skip = BOT.button("wolf.skip", &game_id, Button::secondary("飛ばす"))?;
+ch.send("追放する人を選んでください").components([menu, BOT.row([skip])]).await?;
+```
+
+- 押した人に権利があるか、今その操作をしてよいかは、処理の中で確かめる
+- 名前を変えると、送信済みの部品は動かなくなる
+- 名前に `:` は使えない。`custom_id` 全体で 100 文字まで。選択肢は 25 件まで
+
 ## 分けて動かす
 
 | プロセス | Service | 載せるもの |
@@ -63,7 +82,7 @@ async fn hello(cx: Cmd) -> anyhow::Result<()> {
 
 - NATS 経由の1回の送信は標準で 1MB まで(添付ファイルや `play_bytes` を含む)
 - NATS に接続できれば bot を操作できるので、localhost に限るか認証を設定する
-- `choose!` などの待ち受けはメモリ上にあるので、再起動すると失われる。同じサービスは1つだけ動かす
+- `choose!` などの待ち受けはメモリ上にあるので、再起動すると失われる。再起動後も動かすものは `BOT.component` を使う。同じサービスは1つだけ動かす
 - ホストは作業ディレクトリに `.nekocord-durable` を作る(取りこぼせないイベントの一覧)
 
 設計から決めた細部は [DECISIONS.md](DECISIONS.md)、実機での確認は [VERIFY.md](VERIFY.md)。

@@ -967,6 +967,135 @@ impl MessageRef {
     }
 }
 
+// ───────────── 再起動後も動く操作 ─────────────
+
+pub(crate) type ComponentHandler =
+    Arc<dyn Fn(Press, String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+
+/// 名前で登録する処理。起動時に [`Component::handle`] し、部品は実行時に組み立てる。
+///
+/// `custom_id` に名前とキー(ゲームの ID など)を入れるので、再起動後も同じ名前の処理が呼ばれる。
+/// 押した人に権利があるかは、処理の中で確かめる。
+///
+/// ```ignore
+/// BOT.component("wolf.kick").handle(|press: Press, game_id: String| async move { /* .. */ });
+///
+/// let menu = BOT.select("wolf.kick", &game_id).options(&alive, |p| (p.name.clone(), p.id.to_string()))?;
+/// ch.send("追放する人を選んでください").components([menu]).await?;
+/// ```
+#[must_use = ".handle(f) で登録します"]
+pub struct Component {
+    bot: Bot,
+    name: String,
+}
+
+impl Component {
+    /// 第2引数は、部品を作るときに渡したキー。
+    pub fn handle<F, Fut, Er>(self, f: F)
+    where
+        F: Fn(Press, String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), Er>> + Send + 'static,
+        Er: Into<anyhow::Error>,
+    {
+        let handler: ComponentHandler = Arc::new(move |press, key| {
+            let fut = f(press, key);
+            async move { fut.await.map_err(Into::into) }.boxed()
+        });
+        self.bot.state().components.lock().unwrap().insert(self.name, handler);
+    }
+}
+
+/// 選択肢。文字列なら表示と値が同じ、`(表示, 値)` なら別々。
+pub struct SelectOption {
+    label: String,
+    value: String,
+}
+
+impl From<String> for SelectOption {
+    fn from(s: String) -> Self {
+        Self { label: s.clone(), value: s }
+    }
+}
+
+impl From<&str> for SelectOption {
+    fn from(s: &str) -> Self {
+        s.to_string().into()
+    }
+}
+
+impl<L: Into<String>, V: Into<String>> From<(L, V)> for SelectOption {
+    fn from((label, value): (L, V)) -> Self {
+        Self { label: label.into(), value: value.into() }
+    }
+}
+
+/// [`Component`] を呼ぶ選択メニュー。
+#[must_use = ".options(..) で部品になります"]
+pub struct ComponentSelect {
+    bot: Bot,
+    name: String,
+    key: String,
+    range: (usize, usize),
+    placeholder: Option<String>,
+}
+
+impl ComponentSelect {
+    /// 選べる個数(指定しなければ1個)
+    pub fn range(mut self, range: RangeInclusive<usize>) -> Self {
+        self.range = (*range.start(), *range.end());
+        self
+    }
+
+    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+        self.placeholder = Some(text.into());
+        self
+    }
+
+    /// 選ばれた値は `press.values` に入る。25件まで。
+    pub fn options<T, C: Into<SelectOption>>(
+        self,
+        items: &[T],
+        choice: impl Fn(&T) -> C,
+    ) -> Result<Value, ApiError> {
+        if items.is_empty() || items.len() > PAGE {
+            return Err(ApiError::Invalid(format!("選択肢は1〜{PAGE}件にしてください: {}件", items.len())));
+        }
+        let mut seen = BTreeSet::new();
+        let mut options = Vec::with_capacity(items.len());
+        for item in items {
+            let SelectOption { label, value } = choice(item).into();
+            if value.is_empty() || value.chars().count() > 100 || !seen.insert(value.clone()) {
+                return Err(ApiError::Invalid(format!(
+                    "選択肢の値は重複しない1〜100文字にしてください: {value}"
+                )));
+            }
+            let label: String = label.chars().take(100).collect();
+            options.push(json!({"label": label, "value": value}));
+        }
+        let (min, max) = self.range;
+        let mut menu = json!({
+            "type": 3, "custom_id": component_id(self.bot, &self.name, &self.key, false)?,
+            "min_values": min.min(options.len()), "max_values": max.min(options.len()), "options": options,
+        });
+        if let Some(text) = self.placeholder {
+            menu["placeholder"] = json!(text);
+        }
+        Ok(json!({"type": 1, "components": [menu]}))
+    }
+}
+
+fn component_id(bot: Bot, name: &str, key: &str, modal: bool) -> Result<String, ApiError> {
+    if name.contains(':') {
+        return Err(ApiError::Invalid(format!("名前に ':' は使えません: {name}")));
+    }
+    let flags = if modal { "cm" } else { "c" };
+    let id = format!("{}:{flags}:{name}:{key}", bot.ctx()?.name());
+    if id.chars().count() > 100 {
+        return Err(ApiError::Invalid(format!("名前とキーが長すぎます(custom_id は100文字まで): {id}")));
+    }
+    Ok(id)
+}
+
 // ───────────── 振り分け ─────────────
 
 pub(crate) type PanelHandler =
@@ -996,6 +1125,38 @@ impl<T: PanelButton> Panel<T> {
 }
 
 impl Bot {
+    /// 再起動後も動くボタンや選択メニューの処理。[`Component`] を参照。
+    ///
+    /// # Panics
+    /// 名前に `:` がある場合。
+    pub fn component(self, name: impl Into<String>) -> Component {
+        let name = name.into();
+        assert!(!name.contains(':'), "名前に ':' は使えません: {name}");
+        Component { bot: self, name }
+    }
+
+    /// `name` の処理を呼ぶボタン。[`Bot::row`] に入れて送る。
+    pub fn button(self, name: &str, key: impl ToString, button: Button) -> Result<Value, ApiError> {
+        let id = component_id(self, name, &key.to_string(), button.modal)?;
+        Ok(button.json(id))
+    }
+
+    /// ボタン1行(5個まで)。
+    pub fn row(self, buttons: impl IntoIterator<Item = Value>) -> Value {
+        json!({"type": 1, "components": buttons.into_iter().collect::<Vec<_>>()})
+    }
+
+    /// `name` の処理を呼ぶ選択メニュー。
+    pub fn select(self, name: &str, key: impl ToString) -> ComponentSelect {
+        ComponentSelect {
+            bot: self,
+            name: name.to_string(),
+            key: key.to_string(),
+            range: (1, 1),
+            placeholder: None,
+        }
+    }
+
     /// パネル用のボタンを登録する。
     pub fn buttons<T: PanelButton>(self, buttons: impl IntoIterator<Item = T>) -> Panel<T> {
         Panel { bot: self, buttons: buttons.into_iter().collect() }
@@ -1035,18 +1196,41 @@ impl Bot {
             return;
         }
 
+        if flags.starts_with('c') {
+            let (name, key) = rest.split_once(':').unwrap_or((rest, ""));
+            let handler = self.state().components.lock().unwrap().get(name).cloned();
+            let Some(handler) = handler else {
+                let _ = press.reply_private("この操作は使えません").await;
+                return;
+            };
+            let run = handler(press.clone(), key.to_string());
+            self.run_registered(name.to_string(), run, data, deferred).await;
+            return;
+        }
+
         let id = rest.to_string();
         let panels = self.state().panels.lock().unwrap().clone();
         let Some(run) = panels.iter().find_map(|p| p(press.clone(), id.clone())) else {
             let _ = press.reply_private("このボタンは使えません").await;
             return;
         };
+        self.run_registered(id, run, data, deferred).await;
+    }
+
+    /// 登録した処理を実行し、失敗は `on_error` に渡す。
+    async fn run_registered(
+        self,
+        name: String,
+        run: BoxFuture<'static, anyhow::Result<()>>,
+        data: Value,
+        deferred: Deferred,
+    ) {
         let error = match tokio::spawn(run).await {
             Ok(Ok(())) => return,
             Ok(Err(e)) => e,
             Err(e) => anyhow::anyhow!("panic: {e}"),
         };
         let cx = Cmd::new(self, data, deferred);
-        self.report(HandlerError { name: id, error, interaction: Some(cx) }).await;
+        self.report(HandlerError { name, error, interaction: Some(cx) }).await;
     }
 }

@@ -24,6 +24,7 @@ DISCORD_TOKEN=... GUILD_ID=サーバーのID cargo run --example check
 | `/check modal` | 入力欄が開き、送信すると名前を返す |
 | `/check echo` | 言葉の候補が出る。回数の分だけ繰り返す |
 | `/check admin` | チャンネルができて3秒後に消える。監査ログに理由が残る |
+| `/check persist` | メニューとボタンが出る。bot を再起動した後も、選択とボタンが動く |
 | `/check play` | 参加して2秒の音が鳴り、退出する。「動作確認 をプレイ中」になる |
 
 ## 失敗したとき
