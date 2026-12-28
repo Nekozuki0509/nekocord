@@ -90,7 +90,7 @@ impl VoiceHost {
         match twilight_gateway::parse(text.to_string(), flags) {
             Ok(Some(event)) => songbird.process(&twilight_gateway::Event::from(event)).await,
             Ok(None) => {}
-            Err(e) => eprintln!("音声のイベントを読めません: {e}"),
+            Err(e) => tracing::warn!("音声のイベントを読めません: {e}"),
         }
     }
 

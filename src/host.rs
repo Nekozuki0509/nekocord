@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures::StreamExt;
-use nekobus::{Ctx, Module, Service};
+use nekobus::{Ctx, Module, Report, SERVICE_REPORT, Service};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
@@ -23,6 +23,7 @@ use crate::{
     ApiError, Bot, ChannelId, GuildId, Permissions, RoleId, Scope, UserId,
     command::{CommandSpec, invoked},
     module::Registration,
+    report::{Recent, ReportTo},
     respond::EPHEMERAL,
     wire::{Action, ActionReply, Deferred, FilePart, HttpRequest, InteractionCall, Method},
 };
@@ -39,6 +40,7 @@ impl Discord {
                 - (Intents::GUILD_MEMBERS | Intents::GUILD_PRESENCES | Intents::MESSAGE_CONTENT),
             api_proxy: None,
             gateway_url: None,
+            reports: None,
         }
     }
 }
@@ -49,6 +51,7 @@ pub struct Host {
     intents: Intents,
     api_proxy: Option<String>,
     gateway_url: Option<String>,
+    reports: Option<ReportTo>,
 }
 
 impl Host {
@@ -64,6 +67,17 @@ impl Host {
     /// それ以外は最初から受け取る。
     pub fn intents(mut self, intents: Intents) -> Self {
         self.intents |= intents;
+        self
+    }
+
+    /// 全サービスの警告、エラー、`ctx.notify` を、このチャンネルに投稿する。
+    ///
+    /// ```no_run
+    /// # use nekocord::{Discord, ReportTo};
+    /// Discord::host("token").report_to(ReportTo::channel(1u64).user(2u64).role(3u64));
+    /// ```
+    pub fn report_to(mut self, to: ReportTo) -> Self {
+        self.reports = Some(to);
         self
     }
 
@@ -137,7 +151,7 @@ impl Module for Host {
                     // 通信の失敗だけ再試行する(他は繰り返すと二重実行になる)
                     Err(e @ ApiError::Transport(_)) => Err(e.into()),
                     Err(e) => {
-                        eprintln!("queued の操作に失敗: {e}");
+                        tracing::error!("queued の操作に失敗: {e}");
                         Ok(())
                     }
                 }
@@ -153,11 +167,37 @@ impl Module for Host {
             service.ordered_jobs();
         }
 
+        if let Some(to) = self.reports {
+            let s = shared.clone();
+            let recent = Arc::new(Recent::default());
+            service.on_durable_event(SERVICE_REPORT, move |_, report: Report| {
+                let (s, recent, to) = (s.clone(), recent.clone(), to.clone());
+                async move {
+                    if !recent.is_new(&report) {
+                        return Ok(());
+                    }
+                    let path = format!("channels/{}/messages", to.channel);
+                    match s.call(Method::Post, path, Some(to.message(&report))).await {
+                        Ok(_) => Ok(()),
+                        Err(e @ (ApiError::Transport(_) | ApiError::Timeout)) => {
+                            recent.forget(&report);
+                            Err(e.into())
+                        }
+                        // 繰り返しても直らない。知らせると、また失敗する
+                        Err(e) => {
+                            eprintln!("管理者への知らせを投稿できません: {e}\n{report:?}");
+                            Ok(())
+                        }
+                    }
+                }
+            });
+        }
+
         // 保存の確認を待つ間も、イベントの受信は止めない
         service.spawn(move |ctx| async move {
             while let Some((topic, data)) = kept.recv().await {
                 if let Err(e) = ctx.emit_durable(&topic, &data).await {
-                    eprintln!("イベント {topic} を保存できません: {e}");
+                    tracing::warn!("イベント {topic} を保存できません: {e}");
                 }
             }
             Ok(())
@@ -174,8 +214,8 @@ impl Module for Host {
             while let Some(item) = shard.next().await {
                 match item {
                     Ok(Message::Text(text)) => shared.clone().receive(&ctx, &text).await,
-                    Ok(Message::Close(frame)) => eprintln!("Gateway が切断されました: {frame:?}"),
-                    Err(e) => eprintln!("Gateway の受信に失敗: {e}"),
+                    Ok(Message::Close(frame)) => tracing::info!("Gateway が切断されました: {frame:?}"),
+                    Err(e) => tracing::warn!("Gateway の受信に失敗: {e}"),
                 }
             }
             anyhow::bail!("Gateway への接続が終了しました(トークンと特権 Intent を確認してください)")
@@ -338,7 +378,7 @@ impl Shared {
         if let Some(d) = presence
             && let Err(e) = self.send_gateway(json!({"op": 3, "d": d}).to_string())
         {
-            eprintln!("状態表示を送れません: {e}");
+            tracing::warn!("状態表示を送れません: {e}");
         }
         #[cfg(feature = "voice")]
         {
@@ -403,7 +443,7 @@ impl Shared {
             let data = data.clone();
             tokio::spawn(async move {
                 if let Err(e) = shared.interaction(&ctx, data).await {
-                    eprintln!("interaction の処理に失敗: {e}");
+                    tracing::warn!("interaction の処理に失敗: {e}");
                 }
             });
         }
@@ -411,7 +451,7 @@ impl Shared {
         let topic = self.bot.op(&format!("ev.{kind}"));
         match ctx.emit(&topic, &data).await {
             Ok(()) => _ = self.durable.send((topic, data)),
-            Err(e) => eprintln!("イベント {kind} を配れません: {e}"),
+            Err(e) => tracing::warn!("イベント {kind} を配れません: {e}"),
         }
     }
 
@@ -499,7 +539,7 @@ impl Shared {
         let result: Result<(), _> =
             ctx.call_timeout(service, &self.bot.op("interaction"), &call, Duration::from_secs(3)).await;
         let Err(e) = result else { return Ok(()) };
-        eprintln!("{service} に届きません: {e}");
+        tracing::warn!("{service} に届きません: {e}");
         let app = data["application_id"].as_str().unwrap_or_default();
         let token = data["token"].as_str().unwrap_or_default();
         let followup = format!("webhooks/{app}/{token}");

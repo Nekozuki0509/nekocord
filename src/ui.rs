@@ -461,7 +461,7 @@ async fn send_with(mut req: Req<Message, Sending>, components: Vec<Value>) -> Re
 async fn clear_components(bot: Bot, path: String) {
     let result = unit::<()>(bot, Method::Patch, path).set("components", json!([])).await;
     if let Err(e) = result {
-        eprintln!("ボタンを消せません: {e}");
+        tracing::warn!("ボタンを消せません: {e}");
     }
 }
 

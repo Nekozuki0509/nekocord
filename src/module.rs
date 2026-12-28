@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
-use nekobus::{Ctx, Module, SERVICE_STARTED, Service, ServiceStarted};
+use nekobus::{CallError, Ctx, Module, SERVICE_STARTED, Service, ServiceStarted};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -40,9 +40,10 @@ impl Bot {
             .await;
         match result {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => eprintln!("コマンドの登録に失敗: {e}"),
+            Ok(Err(e)) => tracing::error!("コマンドの登録に失敗: {e}"),
             // ホストが後から起動すれば、そのときに登録し直す
-            Err(e) => eprintln!("ホストに登録できません: {e}"),
+            Err(e @ CallError::Unreachable(_)) => tracing::info!("ホストの起動を待ちます: {e}"),
+            Err(e) => tracing::warn!("ホストに登録できません: {e}"),
         }
     }
 

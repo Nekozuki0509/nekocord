@@ -532,7 +532,7 @@ impl Bot {
         match handler {
             Some(h) => h(error).await,
             None => {
-                eprintln!("{} で失敗: {:?}", error.name, error.error);
+                tracing::error!("{} で失敗: {:?}", error.name, error.error);
                 if let Some(cx) = error.interaction {
                     let _ = cx.reply_private("失敗しました").await;
                 }

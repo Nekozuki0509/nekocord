@@ -73,6 +73,18 @@ ch.send("追放する人を選んでください").components([menu, BOT.row([sk
 1つ目の引数はプロジェクト名で、全プロセスで同じ値にする。コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `BOT.named("sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
 接続役のサービス名を変えるなら、処理側で `BOT.hosted_by("名前")` を `service.add(BOT)` より前に呼び、接続役では `service.ordered_jobs()` も呼ぶ(`.queued()` の順番を保つため)。
 
+## 管理者への知らせ
+
+```rust,ignore
+service.add(Discord::host(token).report_to(ReportTo::channel(CHANNEL).user(ADMIN).role(STAFF)));
+```
+
+全サービスの警告、エラー、パニック、終了した理由を、このチャンネルにメンション付きで投稿する。各サービスでの設定は要らない(出し方は nekobus の README)。
+
+- ハンドラの失敗も含む。`BOT.on_error` を設定した場合は、その中で `tracing::error!` を呼んだものだけ
+- `discord` が止まっている間の分は、起動後に届く(一度起動した後から)。NATS が止まっている間の分は届かない
+- bot には、そのチャンネルを見る権限と、メッセージを送る権限が要る
+
 ## コマンドの定義
 
 入れ子が、そのままコマンドの階層になる。
