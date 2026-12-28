@@ -868,6 +868,8 @@ impl IntoFuture for OpenModal {
     }
 }
 
+type EventFilter<E> = Box<dyn Fn(&E) -> bool + Send + Sync>;
+
 /// 次のメッセージやリアクションを待つ。
 #[must_use = ".await するまで実行されません"]
 pub struct WaitFor<E> {
@@ -876,7 +878,7 @@ pub struct WaitFor<E> {
     message: Option<crate::MessageId>,
     guard: Guard,
     timeout: Option<Duration>,
-    filters: Vec<Box<dyn Fn(&E) -> bool + Send + Sync>>,
+    filters: Vec<EventFilter<E>>,
 }
 
 impl<E> WaitFor<E> {
