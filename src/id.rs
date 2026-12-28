@@ -40,7 +40,7 @@ macro_rules! ids {
             }
         }
 
-        // JSON では文字列、それ以外(postcard)では数値
+        // JSON では文字列、それ以外(サービス間の通信)では数値
         impl Serialize for $name {
             fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
                 if s.is_human_readable() { s.collect_str(&self.0) } else { s.serialize_u64(self.0) }
@@ -69,7 +69,7 @@ pub(crate) fn deserialize_u64<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D:
             v.parse().map_err(E::custom)
         }
     }
-    if d.is_human_readable() { d.deserialize_any(V) } else { d.deserialize_u64(V) }
+    d.deserialize_any(V)
 }
 
 ids!(

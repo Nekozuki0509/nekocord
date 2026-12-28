@@ -1,4 +1,4 @@
-//! サービスとホストの間で送る型(postcard)。
+//! サービスとホストの間で送る型。
 
 use serde::{Deserialize, Serialize};
 
