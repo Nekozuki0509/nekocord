@@ -3,7 +3,7 @@ mod common;
 
 use common::Mock;
 use nekocord::{
-    BOT, Button, Discord, Intents, MessageCreate, Press, RoleId,
+    Bot, Button, Discord, Intents, MessageCreate, Press, RoleId,
     nekobus::{LocalBus, Service},
 };
 use serde_json::{Value, json};
@@ -18,8 +18,8 @@ fn press(custom_id: &str, user: u64, roles: &[&str]) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn filters_and_components() {
     let mut mock = Mock::start().await;
-    let bot = BOT.named("lim");
     let mut service = Service::local("main");
+    let bot = Bot::named(&mut service, "lim");
     service.add(
         Discord::host("t")
             .named("lim")
@@ -33,7 +33,6 @@ async fn filters_and_components() {
     bot.component("add").include_roles([RoleId(10)]).filter(|p| p.user.id.0 != 7).handle(
         |press: Press, key: String| async move { press.set_message(format!("{key} ok")).await.map(drop) },
     );
-    service.add(bot);
     tokio::spawn(service.run());
     mock.connected().await;
 
@@ -71,10 +70,9 @@ async fn filters_and_components() {
 #[tokio::test(flavor = "multi_thread")]
 async fn host_can_be_renamed() {
     let mut mock = Mock::start().await;
-    let bot = BOT.named("ren");
     let bus = LocalBus::new();
     let mut app = Service::on_bus(&bus, "app");
-    app.add(bot.hosted_by("gateway"));
+    let bot = Bot::named(&mut app, "ren").hosted_by("gateway");
     let ctx = app.ctx();
     tokio::spawn(app.run());
     // 同じプロセス内では接続役が名前を上書きするので、別の名前で受けて、宛先だけを確かめる

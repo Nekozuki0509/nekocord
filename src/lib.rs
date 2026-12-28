@@ -1,6 +1,6 @@
 //! nekobus の上で動く Discord ライブラリ。
 //!
-//! 入口は [`BOT`]。Discord に接続するプロセスだけが [`Discord::host`] を載せる。
+//! 入口は [`Bot::new`]。Discord に接続するプロセスだけが [`Discord::host`] を載せる。
 
 mod api;
 mod bot;
@@ -27,7 +27,7 @@ mod voice_host;
 pub mod wire;
 
 pub use api::*;
-pub use bot::{BOT, Bot};
+pub use bot::Bot;
 pub use command::{
     ArgType, Autocomplete, Choice, CommandBuilder, CommandHandler, CommandNode, CommandSink, FromArg,
     GroupBuilder, IntoChoice, Mentionable, Type, command, group,

@@ -1,12 +1,15 @@
-//! 操作の入口 `BOT` と、botごとの状態。
+//! 操作の入口 `Bot` と、botごとの状態。
 
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, LazyLock, Mutex, OnceLock},
+    collections::HashMap,
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-use nekobus::Ctx;
+use nekobus::{Ctx, Service};
 
 use crate::{
     ApiError, ChannelId, ChannelRef, GuildId, GuildRef, MessageId, MessageRef, UserId, UserRef,
@@ -16,45 +19,89 @@ use crate::{
     wire::{Action, ActionReply},
 };
 
-/// Discord への入口。イベントの外からも同じように使える。
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
-pub struct Bot {
-    name: &'static str,
+/// Discord への入口。[`Bot::new`] で作る。コピーできるので、必要なところへそのまま渡す。
+///
+/// 処理の中では、引数の `cx.bot`、`press.bot`、`event.bot` から取り出せる。
+#[derive(Clone, Copy)]
+pub struct Bot(&'static BotState);
+
+impl PartialEq for Bot {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.name == other.0.name
+    }
+}
+impl Eq for Bot {}
+impl std::hash::Hash for Bot {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.name.hash(state);
+    }
+}
+impl std::fmt::Debug for Bot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Bot({:?})", self.0.name)
+    }
 }
 
-// `name` が `&'static str` なので手で実装する。名前は種類が少ないので、初めて見たものだけを保持し続ける
+/// データに操作先が入っていないときの値。操作するとエラーになる。
+impl Default for Bot {
+    fn default() -> Self {
+        static NONE: LazyLock<Bot> = LazyLock::new(|| Bot::leak("", None));
+        *NONE
+    }
+}
+
+/// このプロセスにあるbot。他のサービスから届いたデータを、同じ名前のbotに結びつけるために使う。
+static BOTS: LazyLock<Mutex<HashMap<&'static str, Bot>>> = LazyLock::new(Default::default);
+/// このプロセスにホストがある場合の、(botの名前, サービス名)
+static HOSTS: LazyLock<Mutex<HashMap<&'static str, String>>> = LazyLock::new(Default::default);
+
+fn find(name: &str) -> Bot {
+    let mut bots = BOTS.lock().unwrap();
+    if let Some(bot) = bots.get(name) {
+        return *bot;
+    }
+    // まだ作られていない名前。種類が少ないので、保持し続けてよい
+    let bot = Bot::leak(Box::leak(name.to_string().into_boxed_str()), None);
+    bots.insert(bot.0.name, bot);
+    bot
+}
+
+// サービス間では名前だけを送る
 impl serde::Serialize for Bot {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.name)
+        s.serialize_str(self.0.name)
     }
 }
 
 impl<'de> serde::Deserialize<'de> for Bot {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        static NAMES: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Default::default);
-        let name = <String as serde::Deserialize>::deserialize(d)?;
-        if name.is_empty() {
-            return Ok(BOT);
-        }
-        let mut names = NAMES.lock().unwrap();
-        if let Some(known) = names.get(name.as_str()) {
-            return Ok(Bot { name: known });
-        }
-        let leaked: &'static str = Box::leak(name.into_boxed_str());
-        names.insert(leaked);
-        Ok(Bot { name: leaked })
+        <String as serde::Deserialize>::deserialize(d).map(|name| find(&name))
     }
 }
 
-pub const BOT: Bot = Bot { name: "" };
+/// nekobus の op / topic 名。
+pub(crate) fn op(bot: &str, what: &str) -> String {
+    if bot.is_empty() { format!("discord.{what}") } else { format!("discord.{bot}.{what}") }
+}
+
+pub(crate) fn default_host(bot: &str) -> String {
+    if bot.is_empty() { "discord".into() } else { format!("discord-{bot}") }
+}
+
+pub(crate) fn set_host(bot: &'static str, service: &str) {
+    HOSTS.lock().unwrap().insert(bot, service.to_string());
+}
 
 pub(crate) const ACTION_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 pub(crate) struct BotState {
-    pub ctx: OnceLock<Ctx>,
-    /// このプロセスにホストがある場合の、サービス名
-    pub hosted: Mutex<Option<String>>,
+    pub name: &'static str,
+    ctx: Option<Ctx>,
+    /// `hosted_by` で指定したサービス名
+    hosted: Mutex<Option<String>>,
+    /// `run` が始まり、登録を締め切ったか
+    pub started: AtomicBool,
     pub events: Mutex<Vec<EventReg>>,
     pub commands: Mutex<Vec<CommandDef>>,
     pub on_error: Mutex<Option<ErrorHandler>>,
@@ -62,7 +109,7 @@ pub(crate) struct BotState {
     taps: Mutex<Vec<(&'static str, Tap)>>,
     pub waiters: Mutex<HashMap<String, Waiter>>,
     pub panels: Mutex<Vec<PanelHandler>>,
-    /// 名前で引く操作の処理(`BOT.component`)
+    /// 名前で引く操作の処理(`bot.component`)
     pub components: Mutex<HashMap<String, ComponentHandler>>,
 }
 
@@ -78,42 +125,71 @@ impl BotState {
     }
 }
 
-static STATES: LazyLock<Mutex<HashMap<&'static str, Arc<BotState>>>> = LazyLock::new(Default::default);
-
 impl Bot {
-    /// 2つ目以降のbot。`BOT.named("sub")`
-    pub const fn named(self, name: &'static str) -> Bot {
-        Bot { name }
+    /// `service` で動く bot を作る。コマンドやイベントは、`run` より前に登録する。
+    ///
+    /// ```no_run
+    /// # use nekocord::{Bot, Cmd, nekobus::Service};
+    /// # async fn f(service: &mut Service) {
+    /// let bot = Bot::new(service);
+    /// bot.command("ping", "応答を確かめる").handle(|cx: Cmd| async move { cx.reply("pong").await.map(drop) });
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    /// 同じ `service` で2回作った場合。
+    pub fn new(service: &mut Service) -> Self {
+        Self::named(service, "")
     }
 
-    pub(crate) fn state(self) -> Arc<BotState> {
-        STATES.lock().unwrap().entry(self.name).or_default().clone()
+    /// 2つ目以降の bot。`Discord::host(token).named(name)` に対応する。
+    pub fn named(service: &mut Service, name: &'static str) -> Self {
+        let bot = Self::leak(name, Some(service.ctx()));
+        let mut bots = BOTS.lock().unwrap();
+        if bots.get(name).is_none_or(|old| old.0.ctx.is_none()) {
+            bots.insert(name, bot);
+        }
+        drop(bots);
+        bot.install(service);
+        bot
     }
 
-    /// nekobus の op / topic 名。
+    /// プロセスの間ずっと使うので、解放しない(作るのは起動時の数個だけ)。
+    fn leak(name: &'static str, ctx: Option<Ctx>) -> Self {
+        Self(Box::leak(Box::new(BotState { name, ctx, ..Default::default() })))
+    }
+
+    pub(crate) fn state(self) -> &'static BotState {
+        self.0
+    }
+
     pub(crate) fn op(self, what: &str) -> String {
-        if self.name.is_empty() { format!("discord.{what}") } else { format!("discord.{}.{what}", self.name) }
+        op(self.0.name, what)
     }
 
     /// Discord に接続しているサービスの名前を変える。既定は `discord`(2つ目以降は `discord-名前`)。
-    /// `service.add(BOT)` より前に呼ぶ。
     pub fn hosted_by(self, service: &str) -> Bot {
-        *self.state().hosted.lock().unwrap() = Some(service.to_string());
+        *self.0.hosted.lock().unwrap() = Some(service.to_string());
         self
-    }
-
-    pub(crate) fn default_host(self) -> String {
-        if self.name.is_empty() { "discord".into() } else { format!("discord-{}", self.name) }
     }
 
     /// Discord に接続しているサービスの名前。
     pub(crate) fn host_service(self) -> String {
-        self.state().hosted.lock().unwrap().clone().unwrap_or_else(|| self.default_host())
+        let chosen = self.0.hosted.lock().unwrap().clone();
+        chosen
+            .or_else(|| HOSTS.lock().unwrap().get(self.0.name).cloned())
+            .unwrap_or_else(|| default_host(self.0.name))
+    }
+
+    /// `run` の後の登録は届かないので、気付けるようにする。
+    pub(crate) fn assert_open(self) {
+        assert!(!self.0.started.load(Ordering::Relaxed), "コマンドとイベントは service.run より前に登録してください");
     }
 
     pub(crate) fn ctx(self) -> Result<Ctx, ApiError> {
-        self.state().ctx.get().cloned().ok_or_else(|| {
-            ApiError::Transport("service.add(BOT) または Discord::host より前は操作できません".into())
+        self.0.ctx.clone().ok_or_else(|| {
+            let name = self.0.name;
+            ApiError::Transport(format!("このプロセスに bot がありません(名前: {name:?})。Bot::new で作ってください"))
         })
     }
 

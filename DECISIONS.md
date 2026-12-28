@@ -4,7 +4,7 @@
 
 Discord がアプリからのサーバー作成を廃止した(2025年)ため、常に失敗する次の操作は入れていない。
 
-- `BOT.template(code).create_guild(名)`
+- `bot.template(code).create_guild(名)`
 - `guild.delete()`(bot がサーバーの所有者である必要がある)
 - `guild.set_mfa_level(level)`(所有者専用で、公式ドキュメントからも消えている)
 
@@ -30,7 +30,7 @@ Discord がアプリからのサーバー作成を廃止した(2025年)ため、
 - `select_many` で項目が25を超える場合は、ページ送りと「決定」ボタンになる
 - `.queued()` の順番を保つのは、ホスト専用のサービス(`discord`、`discord-*`)だけ
 - `.queued()` は「少なくとも1回」。ホストが実行中に落ちると、再起動後に同じ操作がもう一度実行されることがある。ホスト専用のサービスでは、その再配送(最大60秒)まで後ろの操作も待つ
-- `BOT.on` やコマンドの登録は `service.add(BOT)` より前に書く
+- `bot.on` やコマンドの登録は `service.run` より前に書く。後の登録は届かないので、パニックで知らせる
 
 ## 音声
 
@@ -43,17 +43,18 @@ Discord がアプリからのサーバー作成を廃止した(2025年)ため、
 
 - `voice` フィーチャー(既定で有効)
 - `Discord::host(..)` の `.api_proxy()` `.gateway_url()`(テスト用)
-- `BOT.webhook(id, token)`、`guild.disable_widget()`、`ch.set_category()` などの小さな操作
+- `bot.webhook(id, token)`、`guild.disable_widget()`、`ch.set_category()` などの小さな操作
 
 ## API の書き方
 
 - 種類がビットフラグになる設定(Intent、権限、禁止語の種類)は値で渡し、種類ごとのメソッドは作らない
 - 期間は `Duration` で受け取る
 - 書き換えは `set_*`(`set_content`、`set_reply`、`set_message`)
-- 応答とイベントには型を付ける。未対応の項目は `extra` に入る。JSON のままなのは、中身が種類ごとに違う `InteractionCreate` と、`BOT.raw`、メッセージの `embeds` / `components`、監査ログの変更前後の値など
-- 同じことをする書き方は1つにする。状態は `set_status(Status::..)`、返信は2回目以降も `cx.reply`、メッセージは `BOT.channel(ch).message(id)`
+- 応答とイベントには型を付ける。未対応の項目は `extra` に入る。JSON のままなのは、中身が種類ごとに違う `InteractionCreate` と、`bot.raw`、メッセージの `embeds` / `components`、監査ログの変更前後の値など
+- 同じことをする書き方は1つにする。状態は `set_status(Status::..)`、返信は2回目以降も `cx.reply`、メッセージは `bot.channel(ch).message(id)`
 - 用途が違うものは両方置く。`create_text` などと `create_channel(kind)`、`dm` と `dm_channel`、`name()` などと `fetch()`、コマンドの `filter` と `check`(断る理由を返す)
 - オン・オフは `set_*(bool)` を基本にし、動詞の対(`mute` / `unmute`)も置く
-- ボタンは3通り。その場で処理を書くなら `choose!` / `collect!`(再起動で失われる)、種類が決まっているパネルは `BOT.buttons` / `BOT.panel`、キーを持たせるなら `BOT.component`(どちらも再起動後も動く)
-- コマンドは `BOT.commands([command(..), group(..).commands([..])])` の入れ子で書く(1つだけなら `BOT.command`)。グループの制限は、中のコマンドの制限と両方を満たす必要がある。ホストが古いと、グループのコマンドと制限は効かない
+- ボタンは3通り。その場で処理を書くなら `choose!` / `collect!`(再起動で失われる)、種類が決まっているパネルは `bot.buttons` / `bot.panel`、キーを持たせるなら `bot.component`(どちらも再起動後も動く)
+- コマンドは `bot.commands([command(..), group(..).commands([..])])` の入れ子で書く(1つだけなら `bot.command`)。グループの制限は、中のコマンドの制限と両方を満たす必要がある。ホストが古いと、グループのコマンドと制限は効かない
 - 警告とエラーの投稿は `Discord::host` に設定する。トークンを持つプロセスが直接投稿するので、bot の処理側がどれも動いていなくても届く。投稿自体の失敗は、また知らせになるので stderr だけに出す
+- bot は `Bot::new(&mut service)` で作る値にし、グローバルな入口は置かない。どのサービスの bot かがコードから分かり、準備前に使う誤りも起きにくい。サービス間で渡したデータだけは、名前からそのプロセスの bot を引く

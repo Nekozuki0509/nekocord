@@ -21,18 +21,18 @@ use nekocord::{nekobus::Service, *};
 async fn main() -> anyhow::Result<()> {
     let mut service = Service::local("main");            // NATS なし
     // let mut service = Service::nats("myproj", "main", url).await?;
+    let bot = Bot::new(&mut service);
     service.add(Discord::host(std::env::var("DISCORD_TOKEN")?).intents(Intents::MESSAGE_CONTENT));
 
-    BOT.on(|m: MessageCreate| async move {
+    bot.on(|m: MessageCreate| async move {
         if m.content == "ping" {
             m.reply("pong").await?;
         }
         anyhow::Ok(())
     })
     .exclude_bots();
-    BOT.command("hello", "あいさつ").handle(hello);      // /main hello
+    bot.command("hello", "あいさつ").handle(hello);      // /main hello
 
-    service.add(BOT);                                    // 登録はこの行より前に書く
     service.run().await
 }
 
@@ -42,6 +42,9 @@ async fn hello(cx: Cmd) -> anyhow::Result<()> {
 }
 ```
 
+`Bot` はコピーできるので、定期処理などには引数で渡す。処理の中では `cx.bot`、`press.bot`、`m.bot`(イベント)から取り出せる。
+コマンドとイベントは `service.run` より前に登録する(後だとパニックする)。
+
 書き方の全体は [examples/tour.rs](examples/tour.rs) にまとめてある。
 
 ## 再起動後も動くボタンと選択メニュー
@@ -49,14 +52,14 @@ async fn hello(cx: Cmd) -> anyhow::Result<()> {
 処理は起動時に名前で登録し、部品は実行時に組み立てる。`custom_id` に名前とキーが入るので、bot 側は何も覚えない。
 
 ```rust,ignore
-BOT.component("wolf.kick").handle(|press: Press, game_id: String| async move {
+bot.component("wolf.kick").handle(|press: Press, game_id: String| async move {
     // 選ばれた値は press.values。状態は game_id で DB から読む
     anyhow::Ok(())
 });
 
-let menu = BOT.select("wolf.kick", &game_id).options(&alive, |p| (p.name.clone(), p.id.to_string()))?;
-let skip = BOT.button("wolf.skip", &game_id, Button::secondary("飛ばす"))?;
-ch.send("追放する人を選んでください").components([menu, BOT.row([skip])]).await?;
+let menu = cx.bot.select("wolf.kick", &game_id).options(&alive, |p| (p.name.clone(), p.id.to_string()))?;
+let skip = cx.bot.button("wolf.skip", &game_id, Button::secondary("飛ばす"))?;
+ch.send("追放する人を選んでください").components([menu, row([skip])]).await?;
 ```
 
 - 押した人に権利があるか、今その操作をしてよいかは、処理の中で確かめる
@@ -68,10 +71,10 @@ ch.send("追放する人を選んでください").components([menu, BOT.row([sk
 | プロセス | Service | 載せるもの |
 |---|---|---|
 | Discord に接続する(1つだけ) | `Service::nats("myproj", "discord", url)` | `Discord::host(token)` |
-| bot の処理(いくつでも) | `Service::nats("myproj", "minecraft", url)` | `BOT` |
+| bot の処理(いくつでも) | `Service::nats("myproj", "minecraft", url)` | `Bot::new(&mut service)` |
 
-1つ目の引数はプロジェクト名で、全プロセスで同じ値にする。コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `BOT.named("sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
-接続役のサービス名を変えるなら、処理側で `BOT.hosted_by("名前")` を `service.add(BOT)` より前に呼び、接続役では `service.ordered_jobs()` も呼ぶ(`.queued()` の順番を保つため)。
+1つ目の引数はプロジェクト名で、全プロセスで同じ値にする。コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `Bot::named(&mut service, "sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
+接続役のサービス名を変えるなら、処理側で `Bot::new(&mut service).hosted_by("名前")` とし、接続役では `service.ordered_jobs()` も呼ぶ(`.queued()` の順番を保つため)。
 
 ## 他のサービスを呼ぶ
 
@@ -85,7 +88,7 @@ async fn call(cx: Cmd) -> anyhow::Result<()> {
 }
 ```
 
-`submit`(ジョブ)、`publish`(イベント)、`notify`(管理者への知らせ)も同じ。`Cmd` と `Press` のほか、イベントの処理などでは `BOT.request(..)` のように使う。`service.add(BOT)` より前には使えない。
+`submit`(ジョブ)、`publish`(イベント)、`notify`(管理者への知らせ)も同じ。`Cmd` と `Press` のほか、イベントの処理では `m.bot.request(..)` のように使う。
 
 ## 管理者への知らせ
 
@@ -95,7 +98,7 @@ service.add(Discord::host(token).report_to(ReportTo::channel(CHANNEL).user(ADMIN
 
 全サービスの警告、エラー、パニック、終了した理由を、このチャンネルにメンション付きで投稿する。各サービスでの設定は要らない(出し方は nekobus の README)。
 
-- ハンドラの失敗も含む。`BOT.on_error` を設定した場合は、その中で `tracing::error!` を呼んだものだけ
+- ハンドラの失敗も含む。`bot.on_error` を設定した場合は、その中で `tracing::error!` を呼んだものだけ
 - `discord` が止まっている間の分は、起動後に届く(一度起動した後から)。NATS が止まっている間の分は届かない
 - bot には、そのチャンネルを見る権限と、メッセージを送る権限が要る
 
@@ -104,7 +107,7 @@ service.add(Discord::host(token).report_to(ReportTo::channel(CHANNEL).user(ADMIN
 入れ子が、そのままコマンドの階層になる。
 
 ```rust,ignore
-BOT.commands([
+bot.commands([
     command("join", "ボイスチャンネルに参加").handle(join), // /svc join
     group("dic", "辞書関係").commands([
         command("show", "登録されている単語").handle(dic_show), // /svc dic show
@@ -120,7 +123,7 @@ BOT.commands([
 ]);
 ```
 
-1つだけなら `BOT.command("ping", "応答を確かめる").handle(ping);` でもよい。
+1つだけなら `bot.command("ping", "応答を確かめる").handle(ping);` でもよい。
 サービス名の直下はコマンドとグループを合わせて25個、1グループのコマンドも25個まで。グループの中にグループは置けない(Discord の制限)。
 
 ## 使える人や場所を絞る
@@ -128,8 +131,8 @@ BOT.commands([
 コマンド、イベント、ボタン、`confirm`、選択メニュー、待ち受けで、同じ書き方が使える。
 
 ```rust,ignore
-BOT.on(on_message).filter(|m| m.content.starts_with('!')).exclude_bots();
-BOT.component("add").include_roles([STAFF]).handle(add);
+bot.on(on_message).filter(|m| m.content.starts_with('!')).exclude_bots();
+bot.component("add").include_roles([STAFF]).handle(add);
 cx.confirm("実行しますか？").filter(|press| press.user.id == owner).await?;
 
 // 取得した一覧の iterator にも使える
@@ -149,7 +152,7 @@ service.handle("kick", |_, member: Member| async move {
 });
 ```
 
-受け取る側も `service.add(BOT)` しておく(2つ目の bot なら同じ名前の `BOT.named(..)`)。`Cmd` と `Press` は渡せない。
+受け取る側も `Bot::new` で bot を作っておく(2つ目の bot なら同じ名前の `Bot::named(..)`)。`Cmd` と `Press` は渡せない。
 `Webhook` はトークンも一緒に渡る。
 
 ## ビルドと実行に必要なもの
@@ -162,8 +165,8 @@ service.handle("kick", |_, member: Member| async move {
 
 - NATS 経由の1回の送信は標準で 1MB まで(添付ファイルや `play_bytes` を含む)
 - NATS に接続できれば bot を操作できるので、localhost に限るか認証を設定する
-- `choose!` などの待ち受けはメモリ上にあるので、再起動すると失われる。再起動後も動かすものは `BOT.component` を使う。同じサービスは1つだけ動かす
+- `choose!` などの待ち受けはメモリ上にあるので、再起動すると失われる。再起動後も動かすものは `bot.component` を使う。同じサービスは1つだけ動かす
 - 特権 Intent は `.intents(Intents::MESSAGE_CONTENT | Intents::GUILD_MEMBERS)` のように足す。それ以外は最初から受け取る
-- 取りこぼせないイベント(`BOT.on_durable`)は NATS が保存する。受けるサービスを一度も起動していないと残らない
+- 取りこぼせないイベント(`bot.on_durable`)は NATS が保存する。受けるサービスを一度も起動していないと残らない
 
 設計から決めた細部は [DECISIONS.md](DECISIONS.md)、実機での確認は [VERIFY.md](VERIFY.md)。

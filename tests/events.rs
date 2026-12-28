@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 /// 読み込み、JSON にして戻しても読めることを確かめる。
 fn read<E: Event + serde::Serialize + serde::de::DeserializeOwned>(data: Value) -> E {
-    let event = E::decode(BOT.named("ev"), &data.to_string()).unwrap_or_else(|e| panic!("{}: {e}", E::KIND));
+    let event = E::decode(Bot::default(), &data.to_string()).unwrap_or_else(|e| panic!("{}: {e}", E::KIND));
     let again = serde_json::to_string(&event).unwrap();
     serde_json::from_str::<E>(&again).unwrap_or_else(|e| panic!("{} を読み戻せない: {e}\n{again}", E::KIND));
     event

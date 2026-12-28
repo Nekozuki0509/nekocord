@@ -4,7 +4,7 @@ mod common;
 use std::time::Duration;
 
 use common::Mock;
-use nekocord::{ApiError, BOT, Discord, UserId, nekobus::Service};
+use nekocord::{ApiError, Bot, Discord, UserId, nekobus::Service};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -20,10 +20,9 @@ async fn command(mock: &mut Mock, op: u64) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn presence_members_and_voice() {
     let mut mock = Mock::start().await;
-    let bot = BOT.named("vc");
     let mut service = Service::local("main");
     service.add(Discord::host("t").named("vc").api_proxy(&mock.http).gateway_url(&mock.gateway));
-    service.add(bot);
+    let bot = Bot::named(&mut service, "vc");
     tokio::spawn(service.run());
     mock.connected().await;
     tokio::time::sleep(Duration::from_millis(300)).await;

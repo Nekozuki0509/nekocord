@@ -4,7 +4,7 @@ use std::{collections::HashSet, time::Duration};
 
 use common::{Mock, Request};
 use nekocord::{
-    BOT, Bot, Button, ChannelId, Cmd, Discord, Modal, PanelButton, Press, choose, collect, nekobus::Service,
+    Bot, Button, ChannelId, Cmd, Discord, Modal, PanelButton, Press, choose, collect, nekobus::Service, row,
 };
 use serde_json::{Value, json};
 
@@ -113,10 +113,11 @@ fn ids(r: &Request) -> Vec<String> {
         .collect()
 }
 
-async fn start(bot: Bot, name: &'static str) -> Mock {
+async fn start(name: &'static str) -> (Mock, Bot) {
     let mut mock = Mock::start().await;
     let mut service = Service::local("ui");
     service.add(Discord::host("t").named(name).api_proxy(&mock.http).gateway_url(&mock.gateway));
+    let bot = Bot::named(&mut service, name);
     bot.command("restart", "d").handle(restart);
     bot.component("wolf.kick").handle(|press: Press, key: String| async move {
         press.reply_private(format!("{key} {}", press.values.join(","))).await?;
@@ -131,11 +132,10 @@ async fn start(bot: Bot, name: &'static str) -> Mock {
         p.reply_private(format!("role {}", b.0)).await?;
         anyhow::Ok(())
     });
-    service.add(bot);
     tokio::spawn(service.run());
     mock.connected().await;
     mock.expect("POST", "applications/999/commands").await;
-    mock
+    (mock, bot)
 }
 
 async fn run(mock: &mut Mock, name: &str) -> Request {
@@ -145,7 +145,7 @@ async fn run(mock: &mut Mock, name: &str) -> Request {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn buttons_selects_modals() {
-    let mut mock = start(BOT.named("ui"), "ui").await;
+    let (mut mock, bot) = start("ui").await;
 
     // choose!
     let r = run(&mut mock, "restart").await;
@@ -218,8 +218,8 @@ async fn buttons_selects_modals() {
     assert_eq!(mock.expect("POST", "webhooks/999/tk").await.json()["content"], "次: やあ");
 
     // パネル用のボタン
-    let panel = BOT.named("ui").panel([RoleButton(1), RoleButton(2)]).unwrap();
-    BOT.named("ui").channel(ChannelId(5)).send("panel").components(panel).await.unwrap();
+    let panel = bot.panel([RoleButton(1), RoleButton(2)]).unwrap();
+    bot.channel(ChannelId(5)).send("panel").components(panel).await.unwrap();
     let r = mock.expect("POST", "channels/5/messages").await;
     let id = ids(&r);
     assert_eq!(id[1], "ui:b:role2");
@@ -227,13 +227,12 @@ async fn buttons_selects_modals() {
     assert_eq!(mock.expect("POST", "webhooks/999/j").await.json()["content"], "role 2");
 
     // 名前で登録する操作。送った側の記憶がなくても custom_id だけで呼ばれる
-    let bot = BOT.named("ui");
     let menu = bot
         .select("wolf.kick", "game:3")
         .options(&[("A", "10"), ("B", "20")], |(name, id)| (*name, *id))
         .unwrap();
     let button = bot.button("wolf.skip", "game:3", Button::secondary("飛ばす")).unwrap();
-    bot.channel(ChannelId(5)).send("vote").components([menu, bot.row([button])]).await.unwrap();
+    bot.channel(ChannelId(5)).send("vote").components([menu, row([button])]).await.unwrap();
     let id = ids(&mock.expect("POST", "channels/5/messages").await);
     assert_eq!(id, ["ui:c:wolf.kick:game:3", "ui:c:wolf.skip:game:3"]);
     mock.event("INTERACTION_CREATE", press("k", &id[0], 9, &["20"]));
@@ -244,7 +243,7 @@ async fn buttons_selects_modals() {
     // 6個以上のボタンは自動で改行し、他の部品とも並べられる
     let menu = bot.select("wolf.kick", "g").options(&["a"], |s| *s).unwrap();
     let many = (0..7).map(|i| bot.button("wolf.skip", i, Button::primary("a")).unwrap());
-    bot.channel(ChannelId(5)).send("rows").components([menu, bot.row(many)]).await.unwrap();
+    bot.channel(ChannelId(5)).send("rows").components([menu, row(many)]).await.unwrap();
     let body = mock.expect("POST", "channels/5/messages").await.json();
     let sizes: Vec<_> = body["components"]
         .as_array()

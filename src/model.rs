@@ -166,7 +166,8 @@ macro_rules! refs {
         $(#[$m])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
         pub struct $name {
-            pub(crate) bot: Bot,
+            /// 操作に使う bot
+            pub bot: Bot,
             $(pub $field: $ty,)+
         }
     )+};

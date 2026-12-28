@@ -1,8 +1,12 @@
-//! `service.add(BOT)`: 登録分を `Service` に載せ、届いた操作を振り分ける。
+//! 登録分を `Service` に載せ、届いた操作を振り分ける。
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
-use nekobus::{CallError, Ctx, Module, SERVICE_STARTED, Service, ServiceStarted};
+use nekobus::{CallError, Ctx, SERVICE_STARTED, Service, ServiceStarted};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -72,7 +76,7 @@ impl Bot {
                     Ok(Err(error)) => error,
                     Err(e) => anyhow::anyhow!("panic: {e}"),
                 };
-                self.report(HandlerError { name: reg.name.to_string(), error, interaction: None }).await;
+                self.report(HandlerError { bot: self, name: reg.name.to_string(), error, interaction: None }).await;
                 false
             }
         });
@@ -106,7 +110,7 @@ impl Bot {
             Ok(Err(e)) => e,
             Err(e) => anyhow::anyhow!("panic: {e}"),
         };
-        self.report(HandlerError { name, error, interaction: Some(cx) }).await;
+        self.report(HandlerError { bot: self, name, error, interaction: Some(cx) }).await;
     }
 
     async fn complete(self, data: Value) -> anyhow::Result<Vec<(String, Value)>> {
@@ -156,11 +160,9 @@ impl Bot {
     }
 }
 
-impl Module for Bot {
-    fn install(self, service: &mut Service) {
-        let state = self.state();
-        let _ = state.ctx.set(service.ctx());
-
+impl Bot {
+    /// 届いた操作を受けるための登録。
+    pub(crate) fn install(self, service: &mut Service) {
         service.handle(&self.op("interaction"), move |_, call: InteractionCall| async move {
             // 受け取ったことをすぐ返し、処理は裏で続ける
             tokio::spawn(self.interaction(call));
@@ -169,29 +171,33 @@ impl Module for Bot {
         service.handle(&self.op("autocomplete"), move |_, json: String| async move {
             self.complete(serde_json::from_str(&json)?).await
         });
-
-        let mut topics: BTreeSet<(&'static str, bool)> =
-            state.events.lock().unwrap().iter().map(|e| (e.kind, e.durable)).collect();
-        topics.extend(ALWAYS.map(|k| (k, false)));
-        for (kind, durable) in topics {
-            let topic = self.op(&format!("ev.{kind}"));
-            let run = move |_, json: String| self.dispatch_event(kind, durable, json);
-            if durable {
-                service.on_durable_event(&topic, run);
-            } else {
-                service.on_event(&topic, run);
-            }
-        }
-
         service.on_event(SERVICE_STARTED, move |ctx, started: ServiceStarted| async move {
             if started.service == self.host_service() && started.service != ctx.name() {
                 self.register(ctx).await;
             }
             Ok(())
         });
-        service.spawn(move |ctx| async move {
-            self.register(ctx).await;
-            Ok(())
+
+        // どのイベントを受けるかは、登録が出揃ってから決まる
+        service.before_run(move |service| {
+            let state = self.state();
+            state.started.store(true, Ordering::Relaxed);
+            let mut topics: BTreeSet<(&'static str, bool)> =
+                state.events.lock().unwrap().iter().map(|e| (e.kind, e.durable)).collect();
+            topics.extend(ALWAYS.map(|k| (k, false)));
+            for (kind, durable) in topics {
+                let topic = self.op(&format!("ev.{kind}"));
+                let run = move |_, json: String| self.dispatch_event(kind, durable, json);
+                if durable {
+                    service.on_durable_event(&topic, run);
+                } else {
+                    service.on_event(&topic, run);
+                }
+            }
+            service.spawn(move |ctx| async move {
+                self.register(ctx).await;
+                Ok(())
+            });
         });
     }
 }

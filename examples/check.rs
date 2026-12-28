@@ -12,9 +12,10 @@ async fn main() -> anyhow::Result<()> {
     let guild: GuildId = std::env::var("GUILD_ID")?.parse()?;
 
     let mut service = Service::local("check");
+    let bot = Bot::new(&mut service);
     service.add(Discord::host(token).intents(Intents::MESSAGE_CONTENT));
 
-    BOT.on(|m: MessageCreate| async move {
+    bot.on(|m: MessageCreate| async move {
         if m.content == "ping" {
             m.reply("pong").no_ping().await?;
         }
@@ -22,37 +23,36 @@ async fn main() -> anyhow::Result<()> {
     })
     .exclude_bots();
 
-    BOT.command("buttons", "ボタンと確認").guild(guild).handle(buttons);
-    BOT.command("join", "複数人のボタン").guild(guild).handle(recruit);
-    BOT.command("select", "選択メニュー").guild(guild).handle(select);
-    BOT.command("modal", "入力欄").guild(guild).no_defer().handle(modal);
-    BOT.command("echo", "引数と補完")
+    bot.command("buttons", "ボタンと確認").guild(guild).handle(buttons);
+    bot.command("join", "複数人のボタン").guild(guild).handle(recruit);
+    bot.command("select", "選択メニュー").guild(guild).handle(select);
+    bot.command("modal", "入力欄").guild(guild).no_defer().handle(modal);
+    bot.command("echo", "引数と補完")
         .guild(guild)
         .arg("word", Type::STRING.autocomplete(words), "言葉")
         .arg("times", Type::INTEGER.range(1..=5).optional(), "回数")
         .handle(echo);
-    BOT.command("admin", "チャンネルを作って消す")
+    bot.command("admin", "チャンネルを作って消す")
         .guild(guild)
         .permission(Permissions::ADMINISTRATOR)
         .private()
         .handle(admin);
-    BOT.command("play", "ボイスチャンネルで音を鳴らす")
+    bot.command("play", "ボイスチャンネルで音を鳴らす")
         .guild(guild)
         .arg("channel", Type::CHANNEL.include_kinds([ChannelKind::Voice]), "参加先")
         .handle(play);
 
-    BOT.command("persist", "再起動後も動くボタンとメニュー").guild(guild).handle(persist);
+    bot.command("persist", "再起動後も動くボタンとメニュー").guild(guild).handle(persist);
     // 処理は起動時に登録する。部品はコマンドの実行時に作る
-    BOT.component("check.pick").handle(|press: Press, key: String| async move {
+    bot.component("check.pick").handle(|press: Press, key: String| async move {
         press.reply_private(format!("{key}: {}", press.values.join(", "))).await?;
         anyhow::Ok(())
     });
-    BOT.component("check.close").handle(|press: Press, key: String| async move {
+    bot.component("check.close").handle(|press: Press, key: String| async move {
         press.set_message(format!("{key} を閉じました")).await?;
         anyhow::Ok(())
     });
 
-    service.add(BOT);
     service.run().await
 }
 
@@ -172,7 +172,7 @@ async fn play(cx: Cmd, channel: ChannelId) -> anyhow::Result<()> {
     let guild = cx.guild();
     let voice = guild.voice();
     voice.join(channel).await?;
-    BOT.set_playing("動作確認").await?;
+    cx.bot.set_playing("動作確認").await?;
     let track = voice.play_bytes(beep()).await?;
     track.set_volume(0.5).await?;
     track.wait_end().await?;
@@ -183,8 +183,8 @@ async fn play(cx: Cmd, channel: ChannelId) -> anyhow::Result<()> {
 
 async fn persist(cx: Cmd) -> anyhow::Result<()> {
     let key = cx.user.id.to_string();
-    let menu = BOT.select("check.pick", &key).options(&["りんご", "みかん"], |s| *s)?;
-    let close = BOT.button("check.close", &key, Button::danger("閉じる"))?;
-    cx.reply("bot を再起動してから操作してください").components([menu, BOT.row([close])]).await?;
+    let menu = cx.bot.select("check.pick", &key).options(&["りんご", "みかん"], |s| *s)?;
+    let close = cx.bot.button("check.close", &key, Button::danger("閉じる"))?;
+    cx.reply("bot を再起動してから操作してください").components([menu, row([close])]).await?;
     Ok(())
 }

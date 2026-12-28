@@ -2,7 +2,7 @@ mod common;
 
 use common::Mock;
 use nekocord::{
-    ApiError, Autocomplete, BOT, ChannelId, Cmd, Discord, Member, MessageCreate, Permissions, Type, UserId,
+    ApiError, Autocomplete, Bot, ChannelId, Cmd, Discord, Member, MessageCreate, Permissions, Type, UserId,
     command, group,
     nekobus::{LocalBus, Service},
 };
@@ -13,8 +13,8 @@ const CH: ChannelId = ChannelId(5);
 #[tokio::test(flavor = "multi_thread")]
 async fn event_reply_in_one_process() {
     let mut mock = Mock::start().await;
-    let bot = BOT.named("t1");
     let mut service = Service::local("main");
+    let bot = Bot::named(&mut service, "t1");
     service.add(Discord::host("token").named("t1").api_proxy(&mock.http).gateway_url(&mock.gateway));
     bot.on(|m: MessageCreate| async move {
         if m.content == "ping" {
@@ -23,7 +23,6 @@ async fn event_reply_in_one_process() {
         anyhow::Ok(())
     })
     .exclude_bots();
-    service.add(bot);
     tokio::spawn(service.run());
     mock.connected().await;
 
@@ -65,7 +64,6 @@ fn interaction(sub: &str, options: serde_json::Value, permissions: &str) -> serd
 async fn command_from_separate_service() {
     let mut mock = Mock::start().await;
     let bus = LocalBus::new();
-    let bot = BOT.named("t2");
     // 同じプロセス内で、ホストと利用側を別の Service にする
     let mut host = Service::on_bus(&bus, "discord-t2");
     host.add(Discord::host("token").named("t2").api_proxy(&mock.http).gateway_url(&mock.gateway));
@@ -73,6 +71,7 @@ async fn command_from_separate_service() {
     mock.connected().await;
 
     let mut service = Service::on_bus(&bus, "svc");
+    let bot = Bot::named(&mut service, "t2");
     bot.command("give", "渡す")
         .permission(Permissions::ADMINISTRATOR)
         .arg("member", Type::MEMBER, "相手")
@@ -86,7 +85,6 @@ async fn command_from_separate_service() {
         .arg("count", Type::INTEGER.range(1..=64).optional(), "個数")
         .handle(give);
     bot.command("fail", "失敗する").handle(|_cx: Cmd| async move { Err::<(), _>(anyhow::anyhow!("x")) });
-    service.add(bot);
     tokio::spawn(service.run());
 
     let r = mock.expect("POST", "applications/999/commands").await;
@@ -134,8 +132,8 @@ async fn command_groups() {
         Ok(())
     }
     let mut mock = Mock::start().await;
-    let bot = BOT.named("t3");
     let mut service = Service::local("svc");
+    let bot = Bot::named(&mut service, "t3");
     service.add(Discord::host("token").named("t3").api_proxy(&mock.http).gateway_url(&mock.gateway));
     let complete = |ac: Autocomplete| async move { Ok(vec![format!("{}!", ac.input())]) };
     bot.commands([
@@ -152,7 +150,6 @@ async fn command_groups() {
             command("reset", "戻す").handle(|cx: Cmd| async move { cx.reply("戻す").await.map(drop) })
         ]),
     ]);
-    service.add(bot);
     tokio::spawn(service.run());
     mock.connected().await;
 
@@ -221,7 +218,7 @@ async fn nothing(_: Cmd) -> anyhow::Result<()> {
 #[test]
 #[should_panic(expected = "コマンドとグループに同じ名前は使えません: a")]
 fn group_name_conflict() {
-    BOT.named("t4").commands([
+    Bot::named(&mut Service::local("svc"), "t4").commands([
         command("a", "d").handle(nothing),
         group("a", "d").commands([command("b", "d").handle(nothing)]),
     ]);
@@ -238,5 +235,5 @@ fn nested_groups() {
 #[should_panic(expected = "1グループ25個まで: a")]
 fn too_many() {
     let many = (0..26).map(|i| command(&format!("c{i}"), "d").handle(nothing));
-    BOT.named("t5").commands([group("a", "d").commands(many)]);
+    Bot::named(&mut Service::local("svc"), "t5").commands([group("a", "d").commands(many)]);
 }

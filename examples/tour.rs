@@ -16,17 +16,18 @@ const STAFF: RoleId = RoleId(3);
 async fn main() -> anyhow::Result<()> {
     let token = std::env::var("DISCORD_TOKEN")?;
     let mut service = Service::local("main");
+    let bot = Bot::new(&mut service);
     service.add(Discord::host(token).intents(Intents::MESSAGE_CONTENT | Intents::GUILD_MEMBERS));
 
-    BOT.on(on_message).exclude_bots();
-    BOT.on(|m: MessageCreate| async move {
+    bot.on(on_message).exclude_bots();
+    bot.on(|m: MessageCreate| async move {
         if m.content == "ping" {
             m.reply("pong").await?;
         }
         anyhow::Ok(())
     });
     let admin = Guard::new().include_users([OWNER]).include_roles([STAFF]);
-    BOT.commands([
+    bot.commands([
         command("join", "参加者を募集する").handle(recruit),
         group("server", "サーバー管理").guard(&admin).commands([
             command("stop", "サーバーを止める").check(not_in_maintenance).handle(stop),
@@ -38,9 +39,8 @@ async fn main() -> anyhow::Result<()> {
                 .handle(give),
         ]),
     ]);
-    BOT.on_error(report);
+    bot.on_error(report);
 
-    service.add(BOT);
     service.run().await
 }
 
@@ -182,6 +182,7 @@ async fn messages(msg: Message, ch: ChannelRef, user: UserRef) -> Result<(), Api
 }
 
 async fn management(guild: GuildRef, ch: ChannelRef, member: MemberRef, role: RoleId) -> anyhow::Result<()> {
+    let bot = guild.bot;
     let user = member.user_id;
     for m in guild.members().await?.into_iter().include_roles([role]).exclude_bots() {
         m.remove_role(role).await?;
@@ -237,10 +238,10 @@ async fn management(guild: GuildRef, ch: ChannelRef, member: MemberRef, role: Ro
     let image = vec![0u8];
     let emoji = guild.create_emoji("name", &image).await?;
     emoji.set_name("n").await?;
-    BOT.app().emojis().await?;
+    bot.app().emojis().await?;
     guild.create_sticker("name", "desc", "tags", image.clone()).await?;
-    BOT.sticker(1u64).await?;
-    BOT.nitro_sticker_packs().await?;
+    bot.sticker(1u64).await?;
+    bot.nitro_sticker_packs().await?;
     let start = std::time::SystemTime::now() + hours(1);
     let event = guild.create_voice_event("名", CHAT, start).await?;
     event.start().await?;
@@ -257,23 +258,22 @@ async fn management(guild: GuildRef, ch: ChannelRef, member: MemberRef, role: Ro
     rule.disable().await?;
     guild.templates().await?;
     guild.sync_template("code").await?;
-    BOT.template("code").fetch().await?;
-    BOT.invite("code").delete().await?;
+    bot.template("code").fetch().await?;
+    bot.invite("code").delete().await?;
 
-    BOT.me().fetch().await?;
-    BOT.me().set_avatar(&image).await?;
-    BOT.me().member(guild.id).await?;
+    bot.me().fetch().await?;
+    bot.me().set_avatar(&image).await?;
+    bot.me().member(guild.id).await?;
     guild.set_my_nick("名").await?;
-    BOT.me().suppress_in(guild.id).await?;
+    bot.me().suppress_in(guild.id).await?;
     member.suppress().await?;
-    BOT.app().fetch().await?;
-    BOT.app().create_test_entitlement(SkuId(1), guild.id).await?;
-    BOT.app().create_test_entitlement(SkuId(1), user).await?;
+    bot.app().fetch().await?;
+    bot.app().create_test_entitlement(SkuId(1), guild.id).await?;
+    bot.app().create_test_entitlement(SkuId(1), user).await?;
     guild.commands().await?;
-    BOT.app().command(1).delete().await?;
-    BOT.raw(Method::Get, "/gateway").json(serde_json::json!({})).await?;
-    BOT.named("sub").channel(CHAT).send("別のbotから").await?;
-    BOT.channel(CHAT).send("停止中でも届く").queued().await?;
+    bot.app().command(1).delete().await?;
+    bot.raw(Method::Get, "/gateway").json(serde_json::json!({})).await?;
+    bot.channel(CHAT).send("停止中でも届く").queued().await?;
     Ok(())
 }
 
@@ -299,15 +299,23 @@ async fn voice_and_gateway(guild: GuildRef) -> Result<(), ApiError> {
     track.stop().await?;
     vc.leave().await?;
 
-    BOT.set_status(Status::Dnd).await?;
-    BOT.set_playing("Minecraft").await?;
+    let bot = guild.bot;
+    bot.set_status(Status::Dnd).await?;
+    bot.set_playing("Minecraft").await?;
     guild.request_members().query("").await?;
     Ok(())
 }
 
-fn every_event() {
+/// 2つ目の bot。`Discord::host(token).named("sub")` と組にする。
+async fn second(service: &mut Service) -> Result<(), ApiError> {
+    let sub = Bot::named(service, "sub");
+    sub.channel(CHAT).send("別のbotから").await?;
+    Ok(())
+}
+
+fn every_event(bot: Bot) {
     macro_rules! events {
-        ($($name:ident)+) => {$( BOT.on(|_: $name| async { anyhow::Ok(()) }); )+};
+        ($($name:ident)+) => {$( bot.on(|_: $name| async { anyhow::Ok(()) }); )+};
     }
     events!(Ready Resumed RateLimited MessageCreate MessageUpdate MessageDelete MessageDeleteBulk
         TypingStart ReactionAdd ReactionRemove ReactionRemoveAll ReactionRemoveEmoji MessagePollVoteAdd

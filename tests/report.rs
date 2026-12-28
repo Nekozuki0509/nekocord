@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::Mock;
 use nekocord::{
-    BOT, Discord, MessageCreate, ReportTo,
+    Bot, Discord, MessageCreate, ReportTo,
     nekobus::{LocalBus, Service},
 };
 use serde_json::json;
@@ -21,10 +21,9 @@ async fn problems_are_posted_with_mentions() {
         None => Service::on_bus(&bus, name),
     };
 
-    let bot = BOT.named("rep");
-    bot.on(|_: MessageCreate| async move { anyhow::bail!("```@everyone だめ") });
     let mut app = open("app").await;
-    app.add(bot);
+    let bot = Bot::named(&mut app, "rep");
+    bot.on(|_: MessageCreate| async move { anyhow::bail!("```@everyone だめ") });
     let ctx = app.ctx();
     // 知らせは、プロセスで先に動いたサービス(普段は1つだけ)の名前になる
     let app = tokio::spawn(app.run_with(async |_| {

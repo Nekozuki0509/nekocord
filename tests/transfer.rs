@@ -4,7 +4,7 @@ mod common;
 
 use common::Mock;
 use nekocord::{
-    BOT, ChannelId, Discord, GuildId, Member, Message, Role,
+    Bot, ChannelId, Discord, GuildId, Member, Message, Role,
     nekobus::{LocalBus, Service},
 };
 use serde_json::json;
@@ -12,12 +12,11 @@ use serde_json::json;
 #[tokio::test(flavor = "multi_thread")]
 async fn models_keep_their_target_across_services() {
     let mut mock = Mock::start().await;
-    let bot = BOT.named("transfer");
     let bus = LocalBus::new();
     let mut host = Service::on_bus(&bus, "discord-transfer");
     host.add(Discord::host("t").named("transfer").api_proxy(&mock.http).gateway_url(&mock.gateway));
     let mut other = Service::on_bus(&bus, "other");
-    other.add(bot);
+    Bot::named(&mut other, "transfer");
     other.handle("use_them", |_, (member, role, message): (Member, Role, Message)| async move {
         member.kick().await?;
         role.delete().await?;
@@ -26,7 +25,7 @@ async fn models_keep_their_target_across_services() {
     });
     let mut sender = Service::on_bus(&bus, "sender");
     let ctx = sender.ctx();
-    sender.add(bot);
+    let bot = Bot::named(&mut sender, "transfer");
     tokio::spawn(host.run());
     tokio::spawn(other.run());
     tokio::spawn(sender.run());

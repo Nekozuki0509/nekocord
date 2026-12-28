@@ -3,7 +3,7 @@ mod common;
 
 use common::Mock;
 use nekocord::{
-    BOT, Button, Cmd, Discord, MessageCreate, Press,
+    Bot, Button, Cmd, Discord, MessageCreate, Press,
     nekobus::{Event, Job, LocalBus, Report, Rpc, SERVICE_REPORT, Service, ServiceName},
 };
 use serde::{Deserialize, Serialize};
@@ -47,9 +47,9 @@ fn interaction(kind: u8, data: serde_json::Value) -> serde_json::Value {
 async fn handlers_can_call_other_services() {
     let mut mock = Mock::start().await;
     let bus = LocalBus::new();
-    let bot = BOT.named("call");
-    // 載せる前は、分かるエラーになる
-    assert!(bot.request(&Double(1)).await.is_err());
+    // bot を作らずに使うと、分かるエラーになる
+    let e = Bot::default().request(&Double(1)).await.unwrap_err();
+    assert!(e.to_string().contains("Bot::new"), "{e}");
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let mut other = Service::on_bus(&bus, "other");
@@ -70,7 +70,12 @@ async fn handlers_can_call_other_services() {
     });
     tokio::spawn(other.run());
 
+    // 同じプロセスにあっても、bot は作ったサービスの名前で動く
+    let mut host = Service::on_bus(&bus, "discord-call");
+    host.add(Discord::host("t").named("call").api_proxy(&mock.http).gateway_url(&mock.gateway));
+
     let mut app = Service::on_bus(&bus, "app");
+    let bot = Bot::named(&mut app, "call");
     bot.command("double", "2倍").handle(|cx: Cmd| async move {
         let n = cx.request(&Double(21)).await?;
         cx.submit(&Work("job".into())).await?;
@@ -81,15 +86,16 @@ async fn handlers_can_call_other_services() {
         press.publish(&Done(key)).await?;
         anyhow::Ok(())
     });
-    bot.on(move |m: MessageCreate| async move {
-        bot.notify(m.content.clone()).await?;
+    bot.on(|m: MessageCreate| async move {
+        m.bot.notify(m.content.clone()).await?;
         anyhow::Ok(())
     });
-    app.add(bot);
     tokio::spawn(app.run());
-    // 1プロセスで分けるときは、処理側を先に載せる(先に載せた方の名前で動くため)
-    let mut host = Service::on_bus(&bus, "discord-call");
-    host.add(Discord::host("t").named("call").api_proxy(&mock.http).gateway_url(&mock.gateway));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // 始まった後の登録は届かないので、その場で分かるようにする
+    let late = tokio::spawn(async move { bot.command("late", "遅い").handle(|_: Cmd| async { anyhow::Ok(()) }) });
+    assert!(late.await.unwrap_err().is_panic());
+    assert!(rx.recv().await.unwrap().contains("service.run より前"));
     tokio::spawn(host.run());
     mock.connected().await;
     mock.expect("POST", "applications/999/commands").await;

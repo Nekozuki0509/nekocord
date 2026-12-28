@@ -4,7 +4,7 @@ mod common;
 use common::Mock;
 use futures::TryStreamExt;
 use nekocord::{
-    ApiError, AuditAction, BOT, ChannelKind, Discord, KeywordPresets, Method, Permissions, RoleId, TagId,
+    ApiError, AuditAction, Bot, ChannelKind, Discord, KeywordPresets, Method, Permissions, RoleId, TagId,
     UserId, days, mins, nekobus::Service, secs,
 };
 use serde_json::{Value, json};
@@ -23,10 +23,9 @@ macro_rules! call {
 async fn all_admin_operations() {
     let mut mock = Mock::start().await;
     mock.on(|r| (!r.path.starts_with("oauth2/")).then(|| (200, json!({}))));
-    let bot = BOT.named("adm");
     let mut service = Service::local("main");
     service.add(Discord::host("t").named("adm").api_proxy(&mock.http).gateway_url(&mock.gateway));
-    service.add(bot);
+    let bot = Bot::named(&mut service, "adm");
     tokio::spawn(service.run());
     mock.connected().await;
 

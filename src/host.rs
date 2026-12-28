@@ -20,7 +20,8 @@ use twilight_http::{
 };
 
 use crate::{
-    ApiError, Bot, ChannelId, GuildId, Permissions, RoleId, Scope, UserId,
+    ApiError, ChannelId, GuildId, Permissions, RoleId, Scope, UserId,
+    bot::{default_host, op, set_host},
     command::{CommandSpec, invoked},
     module::Registration,
     report::{Recent, ReportTo},
@@ -35,7 +36,7 @@ impl Discord {
     pub fn host(token: impl Into<String>) -> Host {
         Host {
             token: token.into(),
-            bot: crate::BOT,
+            bot: "",
             intents: Intents::all()
                 - (Intents::GUILD_MEMBERS | Intents::GUILD_PRESENCES | Intents::MESSAGE_CONTENT),
             api_proxy: None,
@@ -47,7 +48,7 @@ impl Discord {
 
 pub struct Host {
     token: String,
-    bot: Bot,
+    bot: &'static str,
     intents: Intents,
     api_proxy: Option<String>,
     gateway_url: Option<String>,
@@ -55,9 +56,9 @@ pub struct Host {
 }
 
 impl Host {
-    /// 2つ目以降のbot。`BOT.named(name)` に対応する。
+    /// 2つ目以降のbot。[`Bot::named`](crate::Bot::named) に対応する。
     pub fn named(mut self, name: &'static str) -> Self {
-        self.bot = self.bot.named(name);
+        self.bot = name;
         self
     }
 
@@ -95,7 +96,7 @@ impl Host {
 }
 
 struct Shared {
-    bot: Bot,
+    bot: &'static str,
     http: Client,
     app_id: OnceCell<u64>,
     regs: Mutex<HashMap<String, Registration>>,
@@ -112,9 +113,7 @@ struct Shared {
 impl Module for Host {
     fn install(self, service: &mut Service) {
         let bot = self.bot;
-        let state = bot.state();
-        *state.hosted.lock().unwrap() = Some(service.name().to_string());
-        let _ = state.ctx.set(service.ctx());
+        set_host(bot, service.name());
 
         let mut builder = Client::builder().token(self.token.clone()).timeout(Duration::from_secs(30));
         if let Some(proxy) = &self.api_proxy {
@@ -135,7 +134,7 @@ impl Module for Host {
         });
 
         let s = shared.clone();
-        service.handle(&bot.op("action"), move |_, action: Action| {
+        service.handle(&op(bot, "action"), move |_, action: Action| {
             let s = s.clone();
             async move {
                 let reply: ActionReply = s.execute(action).await;
@@ -143,7 +142,7 @@ impl Module for Host {
             }
         });
         let s = shared.clone();
-        service.handle_job(&bot.op("job"), move |_, action: Action| {
+        service.handle_job(&op(bot, "job"), move |_, action: Action| {
             let s = s.clone();
             async move {
                 match s.execute(action).await {
@@ -158,12 +157,12 @@ impl Module for Host {
             }
         });
         let s = shared.clone();
-        service.handle(&bot.op("register"), move |_, registration: Registration| {
+        service.handle(&op(bot, "register"), move |_, registration: Registration| {
             let s = s.clone();
             async move { Ok(s.register(registration).await.map_err(|e| e.to_string())) }
         });
         // 専用プロセスの場合は queued の順番を保つ(他の名前なら、使う側で `ordered_jobs` を呼ぶ)
-        if service.name() == bot.default_host() {
+        if service.name() == default_host(bot) {
             service.ordered_jobs();
         }
 
@@ -448,7 +447,7 @@ impl Shared {
             });
         }
 
-        let topic = self.bot.op(&format!("ev.{kind}"));
+        let topic = op(self.bot, &format!("ev.{kind}"));
         match ctx.emit(&topic, &data).await {
             Ok(()) => _ = self.durable.send((topic, data)),
             Err(e) => tracing::warn!("イベント {kind} を配れません: {e}"),
@@ -514,7 +513,7 @@ impl Shared {
             Some(4) => {
                 let service = data["data"]["name"].as_str().unwrap_or_default().to_string();
                 let choices: Vec<(String, Value)> = ctx
-                    .call_timeout(&service, &self.bot.op("autocomplete"), &json, Duration::from_millis(2500))
+                    .call_timeout(&service, &op(self.bot, "autocomplete"), &json, Duration::from_millis(2500))
                     .await
                     .unwrap_or_default();
                 let choices: Vec<Value> =
@@ -537,7 +536,7 @@ impl Shared {
     ) -> Result<(), ApiError> {
         let call = InteractionCall { json, deferred };
         let result: Result<(), _> =
-            ctx.call_timeout(service, &self.bot.op("interaction"), &call, Duration::from_secs(3)).await;
+            ctx.call_timeout(service, &op(self.bot, "interaction"), &call, Duration::from_secs(3)).await;
         let Err(e) = result else { return Ok(()) };
         tracing::warn!("{service} に届きません: {e}");
         let app = data["application_id"].as_str().unwrap_or_default();

@@ -1,4 +1,4 @@
-//! イベントの型と `BOT.on`。
+//! イベントの型と `bot.on`。
 
 use std::{
     ops::Deref,
@@ -38,20 +38,23 @@ macro_rules! wrapper {
     ($($(#[$m:meta])* $name:ident($inner:ty) = $kind:literal, |$s:ident| $scope:expr;)+) => {$(
         $(#[$m])*
         #[derive(Clone, Debug, Serialize, Deserialize)]
-        pub struct $name(pub $inner);
+        pub struct $name {
+            pub data: $inner,
+            pub bot: Bot,
+        }
         impl Deref for $name {
             type Target = $inner;
             fn deref(&self) -> &$inner {
-                &self.0
+                &self.data
             }
         }
         impl Event for $name {
             const KIND: &'static str = $kind;
             fn decode(bot: Bot, json: &str) -> serde_json::Result<Self> {
-                model::<$inner>(bot, json).map(Self)
+                model::<$inner>(bot, json).map(|data| Self { data, bot })
             }
             fn scope(&self) -> Scope {
-                let $s = &self.0;
+                let $s = &self.data;
                 $scope
             }
         }
@@ -380,12 +383,13 @@ macro_rules! raw {
 }
 
 raw! {
-    // 中身が種類ごとに違う。普通は `BOT.command` やボタンの処理で受ける
+    // 中身が種類ごとに違う。普通は `bot.command` やボタンの処理で受ける
     InteractionCreate = "INTERACTION_CREATE",
 }
 
 /// ハンドラが返したエラー。
 pub struct HandlerError {
+    pub bot: Bot,
     /// ハンドラ名
     pub name: String,
     pub error: anyhow::Error,
@@ -482,6 +486,7 @@ impl Bot {
         Fut: Future<Output = Result<(), Er>> + std::marker::Send + 'static,
         Er: Into<anyhow::Error> + 'static,
     {
+        self.assert_open();
         let guard = Arc::new(Mutex::new(Guard::new()));
         let f = Arc::new(f);
         let filters = EventFilters::<E>::default();
@@ -496,7 +501,7 @@ impl Bot {
         On { limit: guard, filters }
     }
 
-    /// イベントを受ける。種類は引数の型で決まる。`service.add(BOT)` より前に呼ぶ。
+    /// イベントを受ける。種類は引数の型で決まる。`service.run` より前に呼ぶ。
     pub fn on<E, F, Fut, Er>(self, f: F) -> On<E>
     where
         E: Event,

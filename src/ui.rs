@@ -99,7 +99,7 @@ fn emoji_json(emoji: &str) -> Value {
     }
 }
 
-/// `BOT.row(..)` は複数行になることがあるので、`[menu, BOT.row(..)]` の入れ子を平らにする。
+/// `row(..)` は複数行になることがあるので、`[menu, row(..)]` の入れ子を平らにする。
 pub(crate) fn flat_rows(rows: Value) -> Value {
     let Value::Array(items) = rows else { return rows };
     let flat = items.into_iter().flat_map(|item| match item {
@@ -975,9 +975,9 @@ pub(crate) type ComponentHandler =
 /// 押した人に権利があるかは、処理の中で確かめる。
 ///
 /// ```ignore
-/// BOT.component("wolf.kick").handle(|press: Press, game_id: String| async move { /* .. */ });
+/// bot.component("wolf.kick").handle(|press: Press, game_id: String| async move { /* .. */ });
 ///
-/// let menu = BOT.select("wolf.kick", &game_id).options(&alive, |p| (p.name.clone(), p.id.to_string()))?;
+/// let menu = bot.select("wolf.kick", &game_id).options(&alive, |p| (p.name.clone(), p.id.to_string()))?;
 /// ch.send("追放する人を選んでください").components([menu]).await?;
 /// ```
 #[must_use = ".handle(f) で登録します"]
@@ -1146,6 +1146,11 @@ impl<T: PanelButton> Panel<T> {
     }
 }
 
+/// ボタンを並べる。5個ごとに改行する(1通に25個、5行まで)。
+pub fn row(buttons: impl IntoIterator<Item = Value>) -> Value {
+    rows(buttons.into_iter().collect()).into()
+}
+
 impl Bot {
     /// 再起動後も動くボタンや選択メニューの処理。[`Component`] を参照。
     ///
@@ -1157,15 +1162,10 @@ impl Bot {
         Component { bot: self, name, allow: Allow::default() }
     }
 
-    /// `name` の処理を呼ぶボタン。[`Bot::row`] に入れて送る。
+    /// `name` の処理を呼ぶボタン。[`row`] に入れて送る。
     pub fn button(self, name: &str, key: impl ToString, button: Button) -> Result<Value, ApiError> {
         let id = component_id(self, name, &key.to_string(), button.modal)?;
         Ok(button.json(id))
-    }
-
-    /// ボタンを並べる。5個ごとに改行する(1通に25個、5行まで)。
-    pub fn row(self, buttons: impl IntoIterator<Item = Value>) -> Value {
-        rows(buttons.into_iter().collect()).into()
     }
 
     /// `name` の処理を呼ぶ選択メニュー。
@@ -1184,7 +1184,7 @@ impl Bot {
         Panel { bot: self, buttons: buttons.into_iter().collect(), allow: Allow::default() }
     }
 
-    /// パネル用のボタンの部品。`ch.send("..").components(BOT.panel(ALL)?)`
+    /// パネル用のボタンの部品。`ch.send("..").components(bot.panel(ALL)?)`
     pub fn panel<T: PanelButton>(self, buttons: impl IntoIterator<Item = T>) -> Result<Vec<Value>, ApiError> {
         let service = self.ctx()?.name().to_string();
         let buttons = buttons
@@ -1253,6 +1253,6 @@ impl Bot {
             Err(e) => anyhow::anyhow!("panic: {e}"),
         };
         let cx = Cmd::new(self, data, deferred);
-        self.report(HandlerError { name, error, interaction: Some(cx) }).await;
+        self.report(HandlerError { bot: self, name, error, interaction: Some(cx) }).await;
     }
 }

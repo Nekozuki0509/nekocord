@@ -428,7 +428,7 @@ impl CommandSink for Detached {
 
 /// 定義済みのコマンド、またはグループ。
 #[derive(Clone)]
-#[must_use = "BOT.commands([..]) に渡して登録します"]
+#[must_use = "bot.commands([..]) に渡して登録します"]
 pub struct CommandNode(Vec<CommandDef>);
 
 #[must_use = ".handle(f) で完成します"]
@@ -494,7 +494,7 @@ impl Bot {
     /// コマンドをまとめて登録する。
     ///
     /// ```ignore
-    /// BOT.commands([
+    /// bot.commands([
     ///     command("join", "参加する").handle(join),               // /svc join
     ///     group("dic", "辞書関係").commands([
     ///         command("show", "一覧").handle(dic_show),           // /svc dic show
@@ -505,6 +505,7 @@ impl Bot {
     /// ]);
     /// ```
     pub fn commands(self, nodes: impl IntoIterator<Item = CommandNode>) {
+        self.assert_open();
         let state = self.state();
         let mut commands = state.commands.lock().unwrap();
         for def in nodes.into_iter().flat_map(|node| node.0) {
