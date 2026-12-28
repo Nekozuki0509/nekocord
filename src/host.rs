@@ -545,7 +545,7 @@ fn rejection(spec: &CommandSpec, data: &Value) -> Option<&'static str> {
         category: id(&data["channel"]["parent_id"]).map(ChannelId),
         is_bot: false,
     };
-    (!spec.guard.allows(&scope)).then_some("このコマンドは使えません")
+    (!spec.guard.allows(&scope) || !spec.group_guard.allows(&scope)).then_some("このコマンドは使えません")
 }
 
 /// `/サービス名` の下にサブコマンドを並べる。

@@ -75,18 +75,27 @@ ch.send("追放する人を選んでください").components([menu, BOT.row([sk
 
 ## コマンドの定義
 
-`handle` の後に、次の `command` や `group` を続けて書ける。
+入れ子が、そのままコマンドの階層になる。
 
 ```rust,ignore
-BOT.command("save", "保存する").arg("text", Type::STRING, "内容").handle(save) // /memo save
-    .command("show", "表示する").handle(show)                                  // /memo show
-    .group("admin", "管理")
-    .command("reset", "全部消す").handle(reset)                                // /memo admin reset
-    .command("export", "書き出す").handle(export);                             // /memo admin export
+BOT.commands([
+    command("join", "ボイスチャンネルに参加").handle(join), // /svc join
+    group("dic", "辞書関係").commands([
+        command("show", "登録されている単語").handle(dic_show), // /svc dic show
+        command("add", "単語を登録") // /svc dic add
+            .arg("word", Type::STRING, "単語")
+            .arg("read", Type::STRING, "読み方")
+            .handle(dic_add),
+    ]),
+    // グループに付けた制限は、中のコマンドすべてに効く
+    group("admin", "管理").permission(Permissions::ADMINISTRATOR).commands([
+        command("reset", "全部消す").handle(reset),
+    ]),
+]);
 ```
 
-`group` より後の `command` は、次の `group` までそのまとまりに入る。直下のコマンドは先に書くか、`BOT.command` から書き始める。
-直下のコマンドとグループは合わせて25個、1グループのコマンドも25個まで。
+1つだけなら `BOT.command("ping", "応答を確かめる").handle(ping);` でもよい。
+サービス名の直下はコマンドとグループを合わせて25個、1グループのコマンドも25個まで。グループの中にグループは置けない(Discord の制限)。
 
 ## 使える人や場所を絞る
 

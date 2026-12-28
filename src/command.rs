@@ -1,6 +1,6 @@
 //! スラッシュコマンドの定義と引数。
 
-use std::{collections::BTreeSet, marker::PhantomData, ops::RangeInclusive, sync::Arc};
+use std::{collections::BTreeMap, ops::RangeInclusive, sync::Arc};
 
 use futures::{FutureExt, future::BoxFuture};
 use serde::{Deserialize, Serialize};
@@ -363,6 +363,9 @@ pub struct CommandSpec {
     pub allow_dm: bool,
     pub guild: Option<GuildId>,
     pub guard: Guard,
+    /// グループに付けた制限。`guard` とは別に、両方を満たす必要がある
+    #[serde(default)]
+    pub group_guard: Guard,
 }
 
 impl CommandSpec {
@@ -398,13 +401,42 @@ pub(crate) struct CommandDef {
     pub run: Run,
 }
 
-#[must_use = ".handle(f) で登録します"]
-pub struct CommandBuilder {
-    bot: Bot,
+/// 定義したコマンドの行き先。
+pub trait CommandSink {
+    type Out;
+    #[doc(hidden)]
+    fn finish(self, node: CommandNode) -> Self::Out;
+}
+
+/// [`Bot::command`]: その場で登録する。
+impl CommandSink for Bot {
+    type Out = ();
+    fn finish(self, node: CommandNode) {
+        self.commands([node]);
+    }
+}
+
+/// [`command`]: [`Bot::commands`] や [`GroupBuilder::commands`] に渡す。
+#[doc(hidden)]
+pub struct Detached;
+impl CommandSink for Detached {
+    type Out = CommandNode;
+    fn finish(self, node: CommandNode) -> CommandNode {
+        node
+    }
+}
+
+/// 定義済みのコマンド、またはグループ。
+#[derive(Clone)]
+#[must_use = "BOT.commands([..]) に渡して登録します"]
+pub struct CommandNode(Vec<CommandDef>);
+
+#[must_use = ".handle(f) で完成します"]
+pub struct CommandBuilder<S = Detached> {
+    sink: S,
     spec: CommandSpec,
     args: Vec<(String, String, ArgType)>,
     checks: Vec<Check>,
-    _p: PhantomData<()>,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -412,67 +444,159 @@ fn valid_name(name: &str) -> bool {
         && name.chars().all(|c| c == '-' || c == '_' || (c.is_alphanumeric() && !c.is_uppercase()))
 }
 
+fn builder<S>(sink: S, name: &str, description: &str) -> CommandBuilder<S> {
+    assert!(valid_name(name), "コマンド名は小文字で32文字以内: {name}");
+    CommandBuilder {
+        sink,
+        spec: CommandSpec {
+            name: name.to_string(),
+            group: None,
+            description: description.to_string(),
+            options: String::new(),
+            permission: None,
+            private: false,
+            no_defer: false,
+            allow_dm: false,
+            guild: None,
+            guard: Guard::new(),
+            group_guard: Guard::new(),
+        },
+        args: Vec::new(),
+        checks: Vec::new(),
+    }
+}
+
+/// [`Bot::commands`] に渡すコマンドを定義する。
+pub fn command(name: &str, description: &str) -> CommandBuilder {
+    builder(Detached, name, description)
+}
+
+/// [`Bot::commands`] に渡す、コマンドのまとまりを定義する。中のコマンドは `/サービス名 name コマンド名` になる。
+///
+/// ここに付けた制限は、中のコマンドすべてに効く。
+pub fn group(name: &str, description: &str) -> GroupBuilder {
+    assert!(valid_name(name), "グループ名は小文字で32文字以内: {name}");
+    GroupBuilder {
+        name: name.to_string(),
+        description: description.to_string(),
+        permission: None,
+        guard: Guard::new(),
+        checks: Vec::new(),
+    }
+}
+
 impl Bot {
-    /// `/サービス名 name` を定義する。
-    ///
-    /// `handle` の後に続けて、次の `command` や `group` を書ける。
+    /// コマンドを1つ登録する。`/サービス名 name` になる。
+    pub fn command(self, name: &str, description: &str) -> CommandBuilder<Bot> {
+        builder(self, name, description)
+    }
+
+    /// コマンドをまとめて登録する。
     ///
     /// ```ignore
-    /// BOT.command("save", "保存する").arg("text", Type::STRING, "内容").handle(save) // /memo save
-    ///     .command("show", "表示する").handle(show)                                 // /memo show
-    ///     .group("admin", "管理")
-    ///     .command("reset", "全部消す").handle(reset)                               // /memo admin reset
-    ///     .command("export", "書き出す").handle(export);                            // /memo admin export
+    /// BOT.commands([
+    ///     command("join", "参加する").handle(join),               // /svc join
+    ///     group("dic", "辞書関係").commands([
+    ///         command("show", "一覧").handle(dic_show),           // /svc dic show
+    ///         command("add", "登録")                              // /svc dic add
+    ///             .arg("word", Type::STRING, "単語")
+    ///             .handle(dic_add),
+    ///     ]),
+    /// ]);
     /// ```
-    pub fn command(self, name: &str, description: &str) -> CommandBuilder {
-        Commands { bot: self, group: None }.command(name, description)
-    }
-
-    /// 続く `command` を `/サービス名 name コマンド名` にまとめる。
-    pub fn group(self, name: &str, description: &str) -> Commands {
-        Commands { bot: self, group: None }.group(name, description)
-    }
-}
-
-/// コマンドを続けて定義するためのもの。[`Bot::command`] を参照。
-#[derive(Clone)]
-pub struct Commands {
-    bot: Bot,
-    group: Option<(String, String)>,
-}
-
-impl Commands {
-    /// ここから先の `command` を、別のまとまりに入れる。
-    pub fn group(self, name: &str, description: &str) -> Commands {
-        assert!(valid_name(name), "グループ名は小文字で32文字以内: {name}");
-        Commands { group: Some((name.to_string(), description.to_string())), ..self }
-    }
-
-    /// 今のまとまり(なければサービス名の直下)に、コマンドを定義する。
-    pub fn command(self, name: &str, description: &str) -> CommandBuilder {
-        assert!(valid_name(name), "コマンド名は小文字で32文字以内: {name}");
-        CommandBuilder {
-            bot: self.bot,
-            spec: CommandSpec {
-                name: name.to_string(),
-                group: self.group,
-                description: description.to_string(),
-                options: String::new(),
-                permission: None,
-                private: false,
-                no_defer: false,
-                allow_dm: false,
-                guild: None,
-                guard: Guard::new(),
-            },
-            args: Vec::new(),
-            checks: Vec::new(),
-            _p: PhantomData,
+    pub fn commands(self, nodes: impl IntoIterator<Item = CommandNode>) {
+        let state = self.state();
+        let mut commands = state.commands.lock().unwrap();
+        for def in nodes.into_iter().flat_map(|node| node.0) {
+            add(&mut commands, def);
         }
     }
 }
 
-impl CommandBuilder {
+/// 名前の重なりと数を確かめて足す。
+fn add(commands: &mut Vec<CommandDef>, def: CommandDef) {
+    let path = def.spec.path();
+    assert!(commands.iter().all(|c| c.spec.path() != path), "コマンドが重複: {path}");
+    commands.push(def);
+
+    // 直下に並ぶもの(コマンドとグループ)と、グループの中は、それぞれ25個まで
+    let mut top: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+    for spec in commands.iter().map(|c| &c.spec) {
+        let (name, grouped) = match &spec.group {
+            Some((group, _)) => (group.as_str(), true),
+            None => (spec.name.as_str(), false),
+        };
+        let count = top.entry(name).or_insert(grouped.then_some(0));
+        assert!(count.is_some() == grouped, "コマンドとグループに同じ名前は使えません: {name}");
+        if let Some(n) = count {
+            *n += 1;
+            assert!(*n <= 25, "コマンドは1グループ25個まで: {name}");
+        }
+    }
+    assert!(top.len() <= 25, "コマンドとグループは、サービス名の直下に合わせて25個まで");
+}
+
+/// [`group`] を参照。
+#[must_use = ".commands([..]) で完成します"]
+pub struct GroupBuilder {
+    name: String,
+    description: String,
+    permission: Option<Permissions>,
+    guard: Guard,
+    checks: Vec<Check>,
+}
+
+impl GroupBuilder {
+    fn guard_mut(&mut self) -> &mut Guard {
+        &mut self.guard
+    }
+    guard_setters!();
+
+    pub fn guard(mut self, guard: &Guard) -> Self {
+        self.guard.merge(guard);
+        self
+    }
+
+    /// 実行に必要な権限。
+    pub fn permission(mut self, permission: Permissions) -> Self {
+        self.permission = Some(permission);
+        self
+    }
+
+    /// サービス側で判定する条件。`Err` の文は本人にだけ見える。
+    pub fn check(mut self, f: impl Fn(Cmd) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        self.checks.push(Arc::new(f));
+        self
+    }
+
+    /// サービス側で判定する条件。断る理由を伝えるなら [`GroupBuilder::check`] を使う。
+    pub fn filter(self, f: impl Fn(&Cmd) -> bool + Send + Sync + 'static) -> Self {
+        self.check(refuse_unless(f))
+    }
+
+    pub fn commands(self, nodes: impl IntoIterator<Item = CommandNode>) -> CommandNode {
+        let mut defs: Vec<CommandDef> = nodes.into_iter().flat_map(|node| node.0).collect();
+        for def in &mut defs {
+            assert!(def.spec.group.is_none(), "グループの中にグループは置けません: {}", self.name);
+            def.spec.group = Some((self.name.clone(), self.description.clone()));
+            def.spec.group_guard = self.guard.clone();
+            def.spec.permission = match (self.permission, def.spec.permission) {
+                (Some(a), b) => Some(a.0 | b.unwrap_or(0)),
+                (None, b) => b,
+            };
+            def.checks.splice(0..0, self.checks.iter().cloned());
+        }
+        CommandNode(defs)
+    }
+}
+
+fn refuse_unless(
+    f: impl Fn(&Cmd) -> bool + Send + Sync + 'static,
+) -> impl Fn(Cmd) -> Result<(), String> + Send + Sync + 'static {
+    move |cx| if f(&cx) { Ok(()) } else { Err("このコマンドは使えません".into()) }
+}
+
+impl<S: CommandSink> CommandBuilder<S> {
     fn guard_mut(&mut self) -> &mut Guard {
         &mut self.spec.guard
     }
@@ -507,7 +631,7 @@ impl CommandBuilder {
 
     /// サービス側で判定する条件。断る理由を伝えるなら [`CommandBuilder::check`] を使う。
     pub fn filter(self, f: impl Fn(&Cmd) -> bool + Send + Sync + 'static) -> Self {
-        self.check(move |cx| if f(&cx) { Ok(()) } else { Err("このコマンドは使えません".into()) })
+        self.check(refuse_unless(f))
     }
 
     /// 応答を本人にだけ見せる。
@@ -533,8 +657,8 @@ impl CommandBuilder {
         self
     }
 
-    pub fn handle<Args, H: CommandHandler<Args>>(mut self, handler: H) -> Commands {
-        let name = &self.spec.path();
+    pub fn handle<Args, H: CommandHandler<Args>>(mut self, handler: H) -> S::Out {
+        let name = &self.spec.name;
         let optional = H::optional();
         assert!(
             optional.len() == self.args.len(),
@@ -548,34 +672,12 @@ impl CommandBuilder {
         self.spec.options =
             Value::Array(self.args.iter().map(|(n, d, t)| t.json(n, d)).collect()).to_string();
 
-        let state = self.bot.state();
-        let mut commands = state.commands.lock().unwrap();
-        assert!(commands.iter().all(|c| c.spec.path() != *name), "コマンドが重複: {name}");
-        let group = self.spec.group.clone();
-        // 直下に並ぶもの(コマンドとグループ)と、グループの中は、それぞれ25個まで
-        let mut top: BTreeSet<(bool, &str)> = BTreeSet::new();
-        for spec in commands.iter().map(|c| &c.spec).chain([&self.spec]) {
-            top.insert(match &spec.group {
-                Some((g, _)) => (true, g),
-                None => (false, &spec.name),
-            });
-        }
-        assert!(top.len() <= 25, "コマンドとグループは、サービス名の直下に合わせて25個まで");
-        if let Some((g, _)) = &group {
-            let same = |c: &&CommandDef| c.spec.group.as_ref().is_some_and(|(n, _)| n == g);
-            assert!(commands.iter().filter(same).count() < 25, "コマンドは1グループ25個まで: {g}");
-        }
-        assert!(
-            top.iter().all(|(is_group, n)| !is_group || !top.contains(&(false, *n))),
-            "コマンドとグループに同じ名前は使えません: {name}"
-        );
         let handler = Arc::new(handler);
-        commands.push(CommandDef {
+        self.sink.finish(CommandNode(vec![CommandDef {
             spec: self.spec,
             args: self.args.into_iter().map(|(n, _, t)| (n, t)).collect(),
             checks: self.checks,
             run: Arc::new(move |cx, values| handler.call(cx, values)),
-        });
-        Commands { bot: self.bot, group }
+        }]))
     }
 }

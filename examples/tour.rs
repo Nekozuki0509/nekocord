@@ -26,14 +26,18 @@ async fn main() -> anyhow::Result<()> {
         anyhow::Ok(())
     });
     let admin = Guard::new().include_users([OWNER]).include_roles([STAFF]);
-    BOT.command("stop", "サーバーを止める").guard(&admin).check(not_in_maintenance).handle(stop);
-    BOT.command("give", "アイテムを渡す")
-        .permission(Permissions::ADMINISTRATOR)
-        .arg("member", Type::MEMBER, "渡す相手")
-        .arg("item", Type::STRING.autocomplete(suggest_item), "アイテム名")
-        .arg("count", Type::INTEGER.range(1..=64).optional(), "個数")
-        .handle(give);
-    BOT.command("join", "参加者を募集する").handle(recruit);
+    BOT.commands([
+        command("join", "参加者を募集する").handle(recruit),
+        group("server", "サーバー管理").guard(&admin).commands([
+            command("stop", "サーバーを止める").check(not_in_maintenance).handle(stop),
+            command("give", "アイテムを渡す")
+                .permission(Permissions::ADMINISTRATOR)
+                .arg("member", Type::MEMBER, "渡す相手")
+                .arg("item", Type::STRING.autocomplete(suggest_item), "アイテム名")
+                .arg("count", Type::INTEGER.range(1..=64).optional(), "個数")
+                .handle(give),
+        ]),
+    ]);
     BOT.on_error(report);
 
     service.add(BOT);

@@ -55,3 +55,4 @@ Discord がアプリからのサーバー作成を廃止した(2025年)ため、
 - 用途が違うものは両方置く。`create_text` などと `create_channel(kind)`、`dm` と `dm_channel`、`name()` などと `fetch()`、コマンドの `filter` と `check`(断る理由を返す)
 - オン・オフは `set_*(bool)` を基本にし、動詞の対(`mute` / `unmute`)も置く
 - ボタンは3通り。その場で処理を書くなら `choose!` / `collect!`(再起動で失われる)、種類が決まっているパネルは `BOT.buttons` / `BOT.panel`、キーを持たせるなら `BOT.component`(どちらも再起動後も動く)
+- コマンドは `BOT.commands([command(..), group(..).commands([..])])` の入れ子で書く(1つだけなら `BOT.command`)。グループの制限は、中のコマンドの制限と両方を満たす必要がある。ホストが古いと、グループのコマンドと制限は効かない

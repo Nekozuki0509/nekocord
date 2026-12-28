@@ -27,7 +27,8 @@ pub mod wire;
 pub use api::*;
 pub use bot::{BOT, Bot};
 pub use command::{
-    ArgType, Autocomplete, Choice, CommandBuilder, CommandHandler, FromArg, IntoChoice, Mentionable, Type,
+    ArgType, Autocomplete, Choice, CommandBuilder, CommandHandler, CommandNode, CommandSink, FromArg,
+    GroupBuilder, IntoChoice, Mentionable, Type, command, group,
 };
 pub use error::ApiError;
 pub use event::*;

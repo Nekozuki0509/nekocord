@@ -2,7 +2,8 @@ mod common;
 
 use common::Mock;
 use nekocord::{
-    ApiError, BOT, ChannelId, Cmd, Discord, Member, MessageCreate, Permissions, Type,
+    ApiError, Autocomplete, BOT, ChannelId, Cmd, Discord, Member, MessageCreate, Permissions, Type, UserId,
+    command, group,
     nekobus::{LocalBus, Service},
 };
 use serde_json::json;
@@ -136,22 +137,21 @@ async fn command_groups() {
     let bot = BOT.named("t3");
     let mut service = Service::local("svc");
     service.add(Discord::host("token").named("t3").api_proxy(&mock.http).gateway_url(&mock.gateway));
-    bot.command("reset", "直下")
-        .handle(say)
-        .group("admin", "管理")
-        .command("reset", "消す")
-        .permission(Permissions::ADMINISTRATOR)
-        .arg(
-            "target",
-            Type::STRING.autocomplete(|ac| async move { Ok(vec![format!("{}!", ac.input())]) }),
-            "対象",
-        )
-        .handle(|cx: Cmd, target: String| async move { cx.reply(format!("{target} を消す")).await.map(drop) })
-        .command("export", "書き出す")
-        .handle(|cx: Cmd| async move { cx.reply("書き出す").await.map(drop) })
-        .group("user", "ユーザー")
-        .command("reset", "戻す")
-        .handle(|cx: Cmd| async move { cx.reply("戻す").await.map(drop) });
+    let complete = |ac: Autocomplete| async move { Ok(vec![format!("{}!", ac.input())]) };
+    bot.commands([
+        command("reset", "直下").handle(say),
+        group("admin", "管理").permission(Permissions::ADMINISTRATOR).exclude_users([UserId(4)]).commands([
+            command("reset", "消す").arg("target", Type::STRING.autocomplete(complete), "対象").handle(
+                |cx: Cmd, target: String| async move { cx.reply(format!("{target} を消す")).await.map(drop) },
+            ),
+            command("export", "書き出す")
+                .include_users([UserId(2), UserId(4)])
+                .handle(|cx: Cmd| async move { cx.reply("書き出す").await.map(drop) }),
+        ]),
+        group("user", "ユーザー").filter(|cx| cx.user.id.0 != 5).commands([
+            command("reset", "戻す").handle(|cx: Cmd| async move { cx.reply("戻す").await.map(drop) })
+        ]),
+    ]);
     service.add(bot);
     tokio::spawn(service.run());
     mock.connected().await;
@@ -177,7 +177,7 @@ async fn command_groups() {
     for (event, want) in [
         (interaction("reset", json!([]), "0"), "直下"),
         (grouped("admin", "reset", target.clone(), "8"), "A を消す"),
-        (grouped("admin", "export", json!([]), "0"), "書き出す"),
+        (grouped("admin", "export", json!([]), "8"), "書き出す"),
         (grouped("user", "reset", json!([]), "0"), "戻す"),
     ] {
         mock.event("INTERACTION_CREATE", event);
@@ -186,10 +186,26 @@ async fn command_groups() {
         assert_eq!(r.json()["content"], want);
     }
 
-    // 権限と入力補完も、グループの中のコマンドごとに効く
-    mock.event("INTERACTION_CREATE", grouped("admin", "reset", target, "0"));
-    let r = mock.expect("POST", "interactions/55/tk/callback").await;
-    assert_eq!(r.json()["data"]["content"], "権限がありません");
+    // グループに付けた制限は、中のコマンドすべてに効く
+    for sub in ["reset", "export"] {
+        mock.event("INTERACTION_CREATE", grouped("admin", sub, target.clone(), "0"));
+        let r = mock.expect("POST", "interactions/55/tk/callback").await;
+        assert_eq!(r.json()["data"]["content"], "権限がありません");
+        // コマンド側で許していても、グループで除外した人は使えない
+        let mut event = grouped("admin", sub, target.clone(), "8");
+        event["member"]["user"]["id"] = json!("4");
+        mock.event("INTERACTION_CREATE", event);
+        let r = mock.expect("POST", "interactions/55/tk/callback").await;
+        assert_eq!(r.json()["data"]["content"], "このコマンドは使えません");
+    }
+    let mut event = grouped("user", "reset", json!([]), "0");
+    event["member"]["user"]["id"] = json!("5");
+    mock.event("INTERACTION_CREATE", event);
+    mock.expect("POST", "interactions/55/tk/callback").await;
+    mock.expect("DELETE", "webhooks/999/tk/messages/@original").await;
+    let r = mock.expect("POST", "webhooks/999/tk").await;
+    assert_eq!(r.json()["content"], "このコマンドは使えません");
+
     let mut ac =
         grouped("admin", "reset", json!([{"name": "target", "type": 3, "value": "a", "focused": true}]), "8");
     ac["type"] = json!(4);
@@ -198,9 +214,29 @@ async fn command_groups() {
     assert_eq!(r.json()["data"]["choices"][0]["value"], "a!");
 }
 
+async fn nothing(_: Cmd) -> anyhow::Result<()> {
+    Ok(())
+}
+
 #[test]
-#[should_panic(expected = "コマンドとグループに同じ名前は使えません")]
+#[should_panic(expected = "コマンドとグループに同じ名前は使えません: a")]
 fn group_name_conflict() {
-    let ok = |cx: Cmd| async move { cx.reply("x").await.map(drop) };
-    BOT.named("t4").command("a", "d").handle(ok).group("a", "d").command("b", "d").handle(ok);
+    BOT.named("t4").commands([
+        command("a", "d").handle(nothing),
+        group("a", "d").commands([command("b", "d").handle(nothing)]),
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "グループの中にグループは置けません: a")]
+fn nested_groups() {
+    let inner = group("b", "d").commands([command("c", "d").handle(nothing)]);
+    let _ = group("a", "d").commands([inner]);
+}
+
+#[test]
+#[should_panic(expected = "1グループ25個まで: a")]
+fn too_many() {
+    let many = (0..26).map(|i| command(&format!("c{i}"), "d").handle(nothing));
+    BOT.named("t5").commands([group("a", "d").commands(many)]);
 }
