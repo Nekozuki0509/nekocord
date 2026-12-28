@@ -13,12 +13,12 @@ async fn split_over_nats() {
     let mut mock = Mock::start().await;
     // 1つのプロセス内のテストなので、ホストと処理は名前を分けた2つの Service にする
     let bot = BOT.named("nats");
-    let mut host = Service::nats("discord-nats", &url).await.unwrap();
+    let mut host = Service::nats("nekocord-test", "discord-nats", &url).await.unwrap();
     host.add(Discord::host("t").named("nats").api_proxy(&mock.http).gateway_url(&mock.gateway));
     tokio::spawn(host.run());
     mock.connected().await;
 
-    let mut app = Service::nats("app-nats", &url).await.unwrap();
+    let mut app = Service::nats("nekocord-test", "app-nats", &url).await.unwrap();
     bot.on(|m: MessageCreate| async move {
         if m.content == "ping" {
             m.reply("pong").await?;

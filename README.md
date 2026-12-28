@@ -20,7 +20,7 @@ use nekocord::{nekobus::Service, *};
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let mut service = Service::local("main");            // NATS なし
-    // let mut service = Service::nats("main", url).await?;
+    // let mut service = Service::nats("myproj", "main", url).await?;
     service.add(Discord::host(std::env::var("DISCORD_TOKEN")?).message_content());
 
     BOT.on(|m: MessageCreate| async move {
@@ -67,10 +67,10 @@ ch.send("追放する人を選んでください").components([menu, BOT.row([sk
 
 | プロセス | Service | 載せるもの |
 |---|---|---|
-| Discord に接続する(1つだけ) | `Service::nats("discord", url)` | `Discord::host(token)` |
-| bot の処理(いくつでも) | `Service::nats("minecraft", url)` | `BOT` |
+| Discord に接続する(1つだけ) | `Service::nats("myproj", "discord", url)` | `Discord::host(token)` |
+| bot の処理(いくつでも) | `Service::nats("myproj", "minecraft", url)` | `BOT` |
 
-コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `BOT.named("sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
+1つ目の引数はプロジェクト名で、全プロセスで同じ値にする。コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `BOT.named("sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
 
 ## データをサービス間で渡す
 
