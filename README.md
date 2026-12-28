@@ -73,6 +73,21 @@ ch.send("追放する人を選んでください").components([menu, BOT.row([sk
 1つ目の引数はプロジェクト名で、全プロセスで同じ値にする。コマンドは `/サービス名 コマンド名` になる。2つ目の bot は `BOT.named("sub")` と `Discord::host(t).named("sub")`(サービス名は `discord-sub`)。
 接続役のサービス名を変えるなら、処理側で `BOT.hosted_by("名前")` を `service.add(BOT)` より前に呼び、接続役では `service.ordered_jobs()` も呼ぶ(`.queued()` の順番を保つため)。
 
+## コマンドの定義
+
+`handle` の後に、次の `command` や `group` を続けて書ける。
+
+```rust,ignore
+BOT.command("save", "保存する").arg("text", Type::STRING, "内容").handle(save) // /memo save
+    .command("show", "表示する").handle(show)                                  // /memo show
+    .group("admin", "管理")
+    .command("reset", "全部消す").handle(reset)                                // /memo admin reset
+    .command("export", "書き出す").handle(export);                             // /memo admin export
+```
+
+`group` より後の `command` は、次の `group` までそのまとまりに入る。直下のコマンドは先に書くか、`BOT.command` から書き始める。
+直下のコマンドとグループは合わせて25個、1グループのコマンドも25個まで。
+
 ## 使える人や場所を絞る
 
 コマンド、イベント、ボタン、`confirm`、選択メニュー、待ち受けで、同じ書き方が使える。

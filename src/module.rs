@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::{
     Autocomplete, Bot, Cmd, HandlerError,
-    command::CommandSpec,
+    command::{CommandSpec, invoked},
     model::{Bind, Model},
     wire::{Deferred, InteractionCall},
 };
@@ -82,9 +82,9 @@ impl Bot {
     }
 
     async fn run_command(self, data: Value, deferred: Deferred) {
-        let sub = data["data"]["options"][0].clone();
-        let name = sub["name"].as_str().unwrap_or_default().to_string();
-        let command = self.state().commands.lock().unwrap().iter().find(|c| c.spec.name == name).cloned();
+        let (name, sub) = invoked(&data);
+        let options = sub["options"].as_array().cloned().unwrap_or_default();
+        let command = self.state().commands.lock().unwrap().iter().find(|c| c.spec.path() == name).cloned();
         let cx = Cmd::new(self, data, deferred);
         let Some(command) = command else {
             let _ = cx.reply_private("このコマンドは使えません").await;
@@ -94,7 +94,6 @@ impl Bot {
             let _ = cx.reply_private(reason).await;
             return;
         }
-        let options = sub["options"].as_array().cloned().unwrap_or_default();
         let values = command
             .args
             .iter()
@@ -110,7 +109,7 @@ impl Bot {
     }
 
     async fn complete(self, data: Value) -> anyhow::Result<Vec<(String, Value)>> {
-        let sub = data["data"]["options"][0].clone();
+        let (name, sub) = invoked(&data);
         let options = sub["options"].as_array().cloned().unwrap_or_default();
         let Some(focused) = options.iter().find(|o| o["focused"] == true).cloned() else {
             return Ok(Vec::new());
@@ -121,7 +120,7 @@ impl Bot {
             .lock()
             .unwrap()
             .iter()
-            .find(|c| sub["name"] == c.spec.name.as_str())
+            .find(|c| c.spec.path() == name)
             .and_then(|c| c.args.iter().find(|(n, _)| focused["name"] == n.as_str()))
             .and_then(|(_, t)| t.autocomplete.clone());
         let Some(complete) = complete else { return Ok(Vec::new()) };

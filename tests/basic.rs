@@ -124,3 +124,83 @@ async fn command_from_separate_service() {
     assert_eq!(r.json()["data"]["choices"].as_array().unwrap().len(), 25);
     assert_eq!(r.json()["data"]["choices"][1]["value"], "a1");
 }
+
+/// `/サービス名 グループ コマンド` と、チェーンでの定義。
+#[tokio::test(flavor = "multi_thread")]
+async fn command_groups() {
+    async fn say(cx: Cmd) -> anyhow::Result<()> {
+        cx.reply("直下").await?;
+        Ok(())
+    }
+    let mut mock = Mock::start().await;
+    let bot = BOT.named("t3");
+    let mut service = Service::local("svc");
+    service.add(Discord::host("token").named("t3").api_proxy(&mock.http).gateway_url(&mock.gateway));
+    bot.command("reset", "直下")
+        .handle(say)
+        .group("admin", "管理")
+        .command("reset", "消す")
+        .permission(Permissions::ADMINISTRATOR)
+        .arg(
+            "target",
+            Type::STRING.autocomplete(|ac| async move { Ok(vec![format!("{}!", ac.input())]) }),
+            "対象",
+        )
+        .handle(|cx: Cmd, target: String| async move { cx.reply(format!("{target} を消す")).await.map(drop) })
+        .command("export", "書き出す")
+        .handle(|cx: Cmd| async move { cx.reply("書き出す").await.map(drop) })
+        .group("user", "ユーザー")
+        .command("reset", "戻す")
+        .handle(|cx: Cmd| async move { cx.reply("戻す").await.map(drop) });
+    service.add(bot);
+    tokio::spawn(service.run());
+    mock.connected().await;
+
+    let body = mock.expect("POST", "applications/999/commands").await.json();
+    let shape: Vec<_> = body["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            (o["type"].as_u64().unwrap(), o["name"].as_str().unwrap(), o["options"].as_array().unwrap().len())
+        })
+        .collect();
+    assert_eq!(shape, [(1, "reset", 0), (2, "admin", 2), (2, "user", 1)]);
+
+    let grouped = |group: &str, sub: &str, options: serde_json::Value, permissions: &str| {
+        let mut i = interaction(sub, options, permissions);
+        let inner = i["data"]["options"].take();
+        i["data"]["options"] = json!([{"type": 2, "name": group, "options": inner}]);
+        i
+    };
+    let target = json!([{"name": "target", "type": 3, "value": "A"}]);
+    for (event, want) in [
+        (interaction("reset", json!([]), "0"), "直下"),
+        (grouped("admin", "reset", target.clone(), "8"), "A を消す"),
+        (grouped("admin", "export", json!([]), "0"), "書き出す"),
+        (grouped("user", "reset", json!([]), "0"), "戻す"),
+    ] {
+        mock.event("INTERACTION_CREATE", event);
+        mock.expect("POST", "interactions/55/tk/callback").await;
+        let r = mock.expect("PATCH", "webhooks/999/tk/messages/@original").await;
+        assert_eq!(r.json()["content"], want);
+    }
+
+    // 権限と入力補完も、グループの中のコマンドごとに効く
+    mock.event("INTERACTION_CREATE", grouped("admin", "reset", target, "0"));
+    let r = mock.expect("POST", "interactions/55/tk/callback").await;
+    assert_eq!(r.json()["data"]["content"], "権限がありません");
+    let mut ac =
+        grouped("admin", "reset", json!([{"name": "target", "type": 3, "value": "a", "focused": true}]), "8");
+    ac["type"] = json!(4);
+    mock.event("INTERACTION_CREATE", ac);
+    let r = mock.expect("POST", "interactions/55/tk/callback").await;
+    assert_eq!(r.json()["data"]["choices"][0]["value"], "a!");
+}
+
+#[test]
+#[should_panic(expected = "コマンドとグループに同じ名前は使えません")]
+fn group_name_conflict() {
+    let ok = |cx: Cmd| async move { cx.reply("x").await.map(drop) };
+    BOT.named("t4").command("a", "d").handle(ok).group("a", "d").command("b", "d").handle(ok);
+}

@@ -21,7 +21,7 @@ use twilight_http::{
 
 use crate::{
     ApiError, Bot, ChannelId, GuildId, Permissions, RoleId, Scope, UserId,
-    command::CommandSpec,
+    command::{CommandSpec, invoked},
     module::Registration,
     respond::EPHEMERAL,
     wire::{Action, ActionReply, Deferred, FilePart, HttpRequest, InteractionCall, Method},
@@ -426,13 +426,13 @@ impl Shared {
             // コマンド
             Some(2) => {
                 let service = data["data"]["name"].as_str().unwrap_or_default().to_string();
-                let sub = data["data"]["options"][0]["name"].as_str().unwrap_or_default();
+                let (path, _) = invoked(&data);
                 let spec = self
                     .regs
                     .lock()
                     .unwrap()
                     .get(&service)
-                    .and_then(|r| r.commands.iter().find(|c| c.name == sub).cloned());
+                    .and_then(|r| r.commands.iter().find(|c| c.path() == path).cloned());
                 let Some(spec) = spec else {
                     self.call(Method::Post, callback, Some(notice("停止中です"))).await?;
                     return Ok(());
@@ -550,13 +550,21 @@ fn rejection(spec: &CommandSpec, data: &Value) -> Option<&'static str> {
 
 /// `/サービス名` の下にサブコマンドを並べる。
 fn command_body(service: &str, commands: &[CommandSpec]) -> Result<Value, ApiError> {
-    let options = commands
-        .iter()
-        .map(|c| {
-            let args: Value = crate::req::parse_json(&c.options)?;
-            Ok(json!({"type": 1, "name": c.name, "description": c.description, "options": args}))
-        })
-        .collect::<Result<Vec<_>, ApiError>>()?;
+    let mut options: Vec<Value> = Vec::new();
+    for c in commands {
+        let args: Value = crate::req::parse_json(&c.options)?;
+        let command = json!({"type": 1, "name": c.name, "description": c.description, "options": args});
+        let Some((name, description)) = &c.group else {
+            options.push(command);
+            continue;
+        };
+        let known = options.iter_mut().find(|o| o["type"] == 2 && o["name"] == name.as_str());
+        match known.and_then(|o| o["options"].as_array_mut()) {
+            Some(list) => list.push(command),
+            None => options
+                .push(json!({"type": 2, "name": name, "description": description, "options": [command]})),
+        }
+    }
     // Discord の権限設定はコマンド全体にしか付かないので、全部に必要な権限だけを付ける
     let permission = commands
         .iter()

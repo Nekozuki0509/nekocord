@@ -1,6 +1,6 @@
 //! スラッシュコマンドの定義と引数。
 
-use std::{marker::PhantomData, ops::RangeInclusive, sync::Arc};
+use std::{collections::BTreeSet, marker::PhantomData, ops::RangeInclusive, sync::Arc};
 
 use futures::{FutureExt, future::BoxFuture};
 use serde::{Deserialize, Serialize};
@@ -351,6 +351,9 @@ handler!(A, B, C, D, E, G, H, I);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandSpec {
     pub name: String,
+    /// サブコマンドのまとまり(名前と説明)
+    #[serde(default)]
+    pub group: Option<(String, String)>,
     pub description: String,
     /// 引数の JSON 配列
     pub options: String,
@@ -360,6 +363,28 @@ pub struct CommandSpec {
     pub allow_dm: bool,
     pub guild: Option<GuildId>,
     pub guard: Guard,
+}
+
+impl CommandSpec {
+    /// サービス名より後の部分。`admin reset` など。
+    pub(crate) fn path(&self) -> String {
+        match &self.group {
+            Some((group, _)) => format!("{group} {}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// 実行されたコマンドの [`CommandSpec::path`] と、引数が入っている部分。
+pub(crate) fn invoked(data: &Value) -> (String, &Value) {
+    let first = &data["data"]["options"][0];
+    let name = |v: &Value| v["name"].as_str().unwrap_or_default().to_string();
+    if first["type"] == 2 {
+        let sub = &first["options"][0];
+        (format!("{} {}", name(first), name(sub)), sub)
+    } else {
+        (name(first), first)
+    }
 }
 
 type Check = Arc<dyn Fn(Cmd) -> Result<(), String> + Send + Sync>;
@@ -389,12 +414,48 @@ fn valid_name(name: &str) -> bool {
 
 impl Bot {
     /// `/サービス名 name` を定義する。
+    ///
+    /// `handle` の後に続けて、次の `command` や `group` を書ける。
+    ///
+    /// ```ignore
+    /// BOT.command("save", "保存する").arg("text", Type::STRING, "内容").handle(save) // /memo save
+    ///     .command("show", "表示する").handle(show)                                 // /memo show
+    ///     .group("admin", "管理")
+    ///     .command("reset", "全部消す").handle(reset)                               // /memo admin reset
+    ///     .command("export", "書き出す").handle(export);                            // /memo admin export
+    /// ```
+    pub fn command(self, name: &str, description: &str) -> CommandBuilder {
+        Commands { bot: self, group: None }.command(name, description)
+    }
+
+    /// 続く `command` を `/サービス名 name コマンド名` にまとめる。
+    pub fn group(self, name: &str, description: &str) -> Commands {
+        Commands { bot: self, group: None }.group(name, description)
+    }
+}
+
+/// コマンドを続けて定義するためのもの。[`Bot::command`] を参照。
+#[derive(Clone)]
+pub struct Commands {
+    bot: Bot,
+    group: Option<(String, String)>,
+}
+
+impl Commands {
+    /// ここから先の `command` を、別のまとまりに入れる。
+    pub fn group(self, name: &str, description: &str) -> Commands {
+        assert!(valid_name(name), "グループ名は小文字で32文字以内: {name}");
+        Commands { group: Some((name.to_string(), description.to_string())), ..self }
+    }
+
+    /// 今のまとまり(なければサービス名の直下)に、コマンドを定義する。
     pub fn command(self, name: &str, description: &str) -> CommandBuilder {
         assert!(valid_name(name), "コマンド名は小文字で32文字以内: {name}");
         CommandBuilder {
-            bot: self,
+            bot: self.bot,
             spec: CommandSpec {
                 name: name.to_string(),
+                group: self.group,
                 description: description.to_string(),
                 options: String::new(),
                 permission: None,
@@ -472,8 +533,8 @@ impl CommandBuilder {
         self
     }
 
-    pub fn handle<Args, H: CommandHandler<Args>>(mut self, handler: H) {
-        let name = &self.spec.name;
+    pub fn handle<Args, H: CommandHandler<Args>>(mut self, handler: H) -> Commands {
+        let name = &self.spec.path();
         let optional = H::optional();
         assert!(
             optional.len() == self.args.len(),
@@ -489,8 +550,25 @@ impl CommandBuilder {
 
         let state = self.bot.state();
         let mut commands = state.commands.lock().unwrap();
-        assert!(commands.iter().all(|c| c.spec.name != self.spec.name), "コマンドが重複: {name}");
-        assert!(commands.len() < 25, "コマンドは1サービス25個まで");
+        assert!(commands.iter().all(|c| c.spec.path() != *name), "コマンドが重複: {name}");
+        let group = self.spec.group.clone();
+        // 直下に並ぶもの(コマンドとグループ)と、グループの中は、それぞれ25個まで
+        let mut top: BTreeSet<(bool, &str)> = BTreeSet::new();
+        for spec in commands.iter().map(|c| &c.spec).chain([&self.spec]) {
+            top.insert(match &spec.group {
+                Some((g, _)) => (true, g),
+                None => (false, &spec.name),
+            });
+        }
+        assert!(top.len() <= 25, "コマンドとグループは、サービス名の直下に合わせて25個まで");
+        if let Some((g, _)) = &group {
+            let same = |c: &&CommandDef| c.spec.group.as_ref().is_some_and(|(n, _)| n == g);
+            assert!(commands.iter().filter(same).count() < 25, "コマンドは1グループ25個まで: {g}");
+        }
+        assert!(
+            top.iter().all(|(is_group, n)| !is_group || !top.contains(&(false, *n))),
+            "コマンドとグループに同じ名前は使えません: {name}"
+        );
         let handler = Arc::new(handler);
         commands.push(CommandDef {
             spec: self.spec,
@@ -498,5 +576,6 @@ impl CommandBuilder {
             checks: self.checks,
             run: Arc::new(move |cx, values| handler.call(cx, values)),
         });
+        Commands { bot: self.bot, group }
     }
 }
