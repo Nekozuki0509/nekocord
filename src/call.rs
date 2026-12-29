@@ -1,6 +1,6 @@
 //! コマンドやイベントの処理の中から、他のサービスとやり取りする。
 
-use nekobus::{CallError, Event, Job, Participants, Rpc, Transaction};
+use nekobus::{CallError, Event, Job, Participants, Rpc, Transaction, TxError};
 
 use crate::{Bot, Cmd, Press};
 
@@ -22,17 +22,18 @@ macro_rules! calls {
             /// 複数の依頼を、全部反映されるか、全部取り消されるかのどちらかにする。`Err` を返すと取り消す。
             ///
             /// ぶつかると最初からやり直すので、中で返信などをしない。
-            pub async fn transaction<T, Fut>(
+            pub async fn transaction<T, E, Fut>(
                 &self,
                 services: impl Participants + Send,
                 f: impl Fn(Transaction) -> Fut + Send + Sync,
-            ) -> anyhow::Result<T>
+            ) -> Result<T, E>
             where
                 T: Send,
-                Fut: Future<Output = anyhow::Result<T>> + Send,
+                E: TxError,
+                Fut: Future<Output = Result<T, E>> + Send,
             {
                 let $this = self;
-                $bot.bus()?.transaction(services, f).await
+                $bot.bus().map_err(anyhow::Error::from)?.transaction(services, f).await
             }
 
             /// 他のサービスにジョブを送る。相手が止まっていても、起動後に届く。
