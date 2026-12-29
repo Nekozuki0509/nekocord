@@ -88,7 +88,7 @@ async fn call(cx: Cmd) -> anyhow::Result<()> {
 }
 ```
 
-`submit`(ジョブ)、`publish`(イベント)、`notify`(管理者への知らせ)も同じ。`Cmd` と `Press` のほか、イベントの処理では `m.bot.request(..)` のように使う。
+`transaction`(まとめて頼む)、`submit`(ジョブ)、`publish`(イベント)、`notify`(管理者への知らせ)も同じ。`Cmd` と `Press` のほか、イベントの処理では `m.bot.request(..)` のように使う。
 
 ## 管理者への知らせ
 

@@ -17,26 +17,17 @@ impl ServiceName for Other {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Rpc)]
+#[rpc(Other -> u32)]
 struct Double(u32);
-impl Rpc for Double {
-    const SERVICE: &'static dyn ServiceName = &Other;
-    const OP: &'static str = "double";
-    type Res = u32;
-}
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Job)]
+#[job(Other)]
 struct Work(String);
-impl Job for Work {
-    const SERVICE: &'static dyn ServiceName = &Other;
-    const OP: &'static str = "work";
-}
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Event)]
+#[event(Other)]
 struct Done(String);
-impl Event for Done {
-    const TOPIC: &'static str = "call.done";
-}
 
 fn interaction(kind: u8, data: serde_json::Value) -> serde_json::Value {
     json!({"id": "55", "application_id": "999", "type": kind, "token": "tk", "guild_id": "3", "channel_id": "5",
