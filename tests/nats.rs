@@ -100,7 +100,15 @@ async fn durable_events_survive_restarts() {
     assert_eq!(got.unwrap(), "停止中");
 }
 
-/// ホストだけが再起動しても、動き続けている処理側がコマンドを登録し直す。
+fn hello() -> serde_json::Value {
+    json!({
+        "type": 2, "id": "1", "token": "tok", "application_id": "999", "guild_id": "2", "channel_id": "5",
+        "member": {"user": {"id": "3", "username": "u"}, "roles": [], "permissions": "0"},
+        "data": {"name": "app-keep", "options": [{"type": 1, "name": "hello", "options": []}]},
+    })
+}
+
+/// ホストだけが再起動しても、動き続けている処理側がコマンドを登録し直す。登録が届いていなければ、使われたときに聞く。
 #[tokio::test(flavor = "multi_thread")]
 async fn commands_survive_a_host_restart() {
     let Ok(url) = std::env::var("NEKOCORD_TEST_NATS") else { return };
@@ -110,11 +118,12 @@ async fn commands_survive_a_host_restart() {
     mock.connected().await;
 
     let mut app = Service::nats(&project, "app-keep", &url).await.unwrap();
+    let ctx = app.ctx();
     Bot::named(&mut app, "keep").command("hello", "あいさつ").handle(|cx: Cmd| async move {
         cx.reply("こんにちは").await?;
         anyhow::Ok(())
     });
-    tokio::spawn(app.run());
+    let app = tokio::spawn(app.run());
     mock.expect("POST", "applications/999/commands").await;
 
     host.abort();
@@ -123,15 +132,24 @@ async fn commands_survive_a_host_restart() {
     mock.connected().await;
     let again = mock.expect("POST", "applications/999/commands").await;
     assert_eq!(again.json()["name"], "app-keep");
-
-    mock.event(
-        "INTERACTION_CREATE",
-        json!({
-            "type": 2, "id": "1", "token": "tok", "application_id": "999", "guild_id": "2", "channel_id": "5",
-            "member": {"user": {"id": "3", "username": "u"}, "roles": [], "permissions": "0"},
-            "data": {"name": "app-keep", "options": [{"type": 1, "name": "hello", "options": []}]},
-        }),
-    );
+    mock.event("INTERACTION_CREATE", hello());
     let done = mock.expect("PATCH", "webhooks/999/tok/messages/@original").await;
     assert_eq!(done.json()["content"], "こんにちは");
+
+    // 登録が届かなかった状態にする
+    let forget = json!({"service": "app-keep", "commands": []});
+    let forgot: Result<(), String> = ctx.call("discord-keep", "discord.keep.register", &forget).await.unwrap();
+    forgot.unwrap();
+    mock.event("INTERACTION_CREATE", hello());
+    let done = mock.expect("PATCH", "webhooks/999/tok/messages/@original").await;
+    assert_eq!(done.json()["content"], "こんにちは");
+
+    // 処理側が本当に止まっていれば、そう答える
+    app.abort();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let forgot: Result<(), String> = ctx.call("discord-keep", "discord.keep.register", &forget).await.unwrap();
+    forgot.unwrap();
+    mock.event("INTERACTION_CREATE", hello());
+    let notice = mock.expect("POST", "interactions/1/tok/callback").await;
+    assert_eq!(notice.json()["data"]["content"], "停止中です");
 }

@@ -171,6 +171,8 @@ impl Bot {
         service.handle(&self.op("autocomplete"), move |_, json: String| async move {
             self.complete(serde_json::from_str(&json)?).await
         });
+        // ホストが登録内容を知らないとき(知らせを取りこぼしたなど)に聞かれる
+        service.handle(&self.op("registration"), move |ctx, ()| async move { Ok(self.registration(ctx.name())) });
         service.on_event(SERVICE_STARTED, move |ctx, started: ServiceStarted| async move {
             if started.service == self.host_service() && started.service != ctx.name() {
                 self.register(ctx).await;

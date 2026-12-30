@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures::StreamExt;
-use nekobus::{Ctx, Module, Report, SERVICE_REPORT, Service};
+use nekobus::{CallError, Ctx, Module, Report, SERVICE_REPORT, Service};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
@@ -423,6 +423,25 @@ impl Shared {
         Ok(())
     }
 
+    fn spec(&self, service: &str, path: &str) -> Option<CommandSpec> {
+        self.regs.lock().unwrap().get(service)?.commands.iter().find(|c| c.path() == path).cloned()
+    }
+
+    /// 登録内容を聞いて覚える。Discord への送り直しは裏で行う(3秒以内に返事が要るため)。
+    async fn ask_registration(self: &Arc<Self>, ctx: &Ctx, service: &str) -> Result<(), CallError> {
+        let registration: Registration = ctx
+            .call_timeout(service, &op(self.bot, "registration"), &(), Duration::from_millis(1500))
+            .await?;
+        self.regs.lock().unwrap().insert(service.to_string(), registration.clone());
+        let shared = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = shared.register(registration).await {
+                tracing::warn!("コマンドの登録に失敗: {e}");
+            }
+        });
+        Ok(())
+    }
+
     async fn receive(self: Arc<Self>, ctx: &Ctx, text: &str) {
         let Ok(envelope) = serde_json::from_str::<Envelope>(text) else { return };
         let (0, Some(kind), Some(data)) = (envelope.op, envelope.t, envelope.d) else { return };
@@ -454,7 +473,7 @@ impl Shared {
         }
     }
 
-    async fn interaction(&self, ctx: &Ctx, json: String) -> Result<(), ApiError> {
+    async fn interaction(self: &Arc<Self>, ctx: &Ctx, json: String) -> Result<(), ApiError> {
         let data: Value = crate::req::parse_json(&json)?;
         let id = data["id"].as_str().unwrap_or_default().to_string();
         let token = data["token"].as_str().unwrap_or_default().to_string();
@@ -466,15 +485,23 @@ impl Shared {
             Some(2) => {
                 let service = data["data"]["name"].as_str().unwrap_or_default().to_string();
                 let (path, _) = invoked(&data);
-                let spec = self
-                    .regs
-                    .lock()
-                    .unwrap()
-                    .get(&service)
-                    .and_then(|r| r.commands.iter().find(|c| c.path() == path).cloned());
-                let Some(spec) = spec else {
-                    self.call(Method::Post, callback, Some(notice("停止中です"))).await?;
-                    return Ok(());
+                let spec = match self.spec(&service, &path) {
+                    Some(spec) => spec,
+                    // 登録が届いていないだけかもしれないので、本人に聞く
+                    None => {
+                        let missing = match self.ask_registration(ctx, &service).await {
+                            Ok(()) => "このコマンドは使えません",
+                            Err(e) => {
+                                tracing::warn!("{service} の登録内容を聞けません: {e}");
+                                "停止中です"
+                            }
+                        };
+                        let Some(spec) = self.spec(&service, &path) else {
+                            self.call(Method::Post, callback, Some(notice(missing))).await?;
+                            return Ok(());
+                        };
+                        spec
+                    }
                 };
                 if let Some(text) = rejection(&spec, &data) {
                     self.call(Method::Post, callback, Some(notice(text))).await?;
