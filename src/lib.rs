@@ -9,6 +9,7 @@ mod command;
 mod error;
 mod event;
 mod guard;
+mod help;
 mod host;
 mod id;
 mod model;

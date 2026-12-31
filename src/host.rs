@@ -23,6 +23,7 @@ use crate::{
     ApiError, ChannelId, GuildId, Permissions, RoleId, Scope, UserId,
     bot::{default_host, op, set_host},
     command::{CommandSpec, invoked},
+    help::{self, HELP},
     module::Registration,
     report::{Recent, ReportTo},
     respond::EPHEMERAL,
@@ -108,6 +109,8 @@ struct Shared {
     voice: crate::voice_host::VoiceHost,
     /// 登録済みの内容(同じなら送り直さない)
     uploaded: tokio::sync::Mutex<HashMap<(String, Option<GuildId>), String>>,
+    /// Discord が付けたコマンドの ID
+    ids: Mutex<HashMap<(String, Option<GuildId>), String>>,
 }
 
 impl Module for Host {
@@ -131,6 +134,7 @@ impl Module for Host {
             #[cfg(feature = "voice")]
             voice: Default::default(),
             uploaded: Default::default(),
+            ids: Default::default(),
         });
 
         let s = shared.clone();
@@ -160,6 +164,11 @@ impl Module for Host {
         service.handle(&op(bot, "register"), move |_, registration: Registration| {
             let s = s.clone();
             async move { Ok(s.register(registration).await.map_err(|e| e.to_string())) }
+        });
+        let s = shared.clone();
+        service.spawn(move |_| async move {
+            s.register_help().await;
+            Ok(())
         });
         // 専用プロセスの場合は queued の順番を保つ(他の名前なら、使う側で `ordered_jobs` を呼ぶ)
         if service.name() == default_host(bot) {
@@ -395,6 +404,9 @@ impl Shared {
     async fn register(&self, registration: Registration) -> Result<(), ApiError> {
         let service = registration.service.clone();
         let commands = registration.commands.clone();
+        if service == HELP && !commands.is_empty() {
+            return Err(ApiError::Invalid(format!("/{HELP} は自動で作られるので、サービス名には使えません")));
+        }
         self.regs.lock().unwrap().insert(service.clone(), registration);
         if commands.is_empty() {
             return Ok(());
@@ -417,10 +429,83 @@ impl Shared {
                 None => format!("applications/{app}/commands"),
             };
             // 同じ名前のコマンドだけを作成か上書きする
-            self.call(Method::Post, path, Some(body)).await?;
+            let reply = self.call(Method::Post, path, Some(body)).await?;
+            let id = serde_json::from_str::<Value>(&reply).ok().and_then(|v| Some(v["id"].as_str()?.to_string()));
+            if let Some(id) = id {
+                self.ids.lock().unwrap().insert((service.clone(), guild), id);
+            }
             uploaded.insert((service.clone(), guild), text);
         }
         Ok(())
+    }
+
+    async fn register_help(&self) {
+        loop {
+            let result = async {
+                let app = self.app_id().await?;
+                self.call(Method::Post, format!("applications/{app}/commands"), Some(help::body())).await
+            };
+            match result.await {
+                Ok(_) => return,
+                Err(e @ (ApiError::Transport(_) | ApiError::Timeout)) => {
+                    tracing::warn!("/{HELP} の登録をやり直します: {e}");
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+                Err(e) => return tracing::error!("/{HELP} の登録に失敗: {e}"),
+            }
+        }
+    }
+
+    /// `/help` に載せるコマンド。`usable` なら、実行した人がその場で使えるものだけ。
+    fn help_entries(&self, data: &Value, usable: bool) -> Vec<help::Entry> {
+        let guild = data["guild_id"].as_str().and_then(|s| s.parse().ok()).map(GuildId);
+        let ids = self.ids.lock().unwrap();
+        let regs: BTreeMap<_, _> =
+            self.regs.lock().unwrap().iter().map(|(name, r)| (name.clone(), r.commands.clone())).collect();
+        let mut entries = Vec::new();
+        for (service, mut commands) in regs {
+            // 直下のものを先に、同じグループは続けて出す
+            commands.sort_by_key(|c| c.group.as_ref().map(|(name, _)| name.clone()));
+            for spec in commands {
+                if spec.guild.is_some() && spec.guild != guild || usable && rejection(&spec, data).is_some() {
+                    continue;
+                }
+                let id = ids.get(&(service.clone(), spec.guild)).cloned();
+                entries.push(help::Entry { service: service.clone(), spec, id });
+            }
+        }
+        entries
+    }
+
+    async fn help(&self, data: &Value, query: &str, public: bool, callback: String) -> Result<(), ApiError> {
+        let mut messages = help::messages(self.help_entries(data, !public), query, public).into_iter();
+        let first = json!({"type": 4, "data": messages.next()});
+        self.call(Method::Post, callback, Some(first)).await?;
+        let app = data["application_id"].as_str().unwrap_or_default();
+        let token = data["token"].as_str().unwrap_or_default();
+        for message in messages {
+            self.call(Method::Post, format!("webhooks/{app}/{token}"), Some(message)).await?;
+        }
+        Ok(())
+    }
+
+    async fn help_command(&self, data: &Value, callback: String) -> Result<(), ApiError> {
+        let option = |name: &str| {
+            data["data"]["options"].as_array().and_then(|o| o.iter().find(|o| o["name"] == name)).map(|o| &o["value"])
+        };
+        let query = option("command").and_then(Value::as_str).unwrap_or_default();
+        if data["type"] == 4 {
+            let body = json!({"type": 8, "data": help::choices(&self.help_entries(data, true), query)});
+            return self.call(Method::Post, callback, Some(body)).await.map(drop);
+        }
+        let public = option("public").and_then(Value::as_bool).unwrap_or(false);
+        let have = data["member"]["permissions"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
+        if public && !Permissions(have).contains(Permissions::ADMINISTRATOR) {
+            let text = "public は管理者だけが使えます";
+            let body = json!({"type": 4, "data": {"content": text, "flags": EPHEMERAL}});
+            return self.call(Method::Post, callback, Some(body)).await.map(drop);
+        }
+        self.help(data, query, public, callback).await
     }
 
     fn spec(&self, service: &str, path: &str) -> Option<CommandSpec> {
@@ -481,6 +566,7 @@ impl Shared {
         let notice = |text: &str| json!({"type": 4, "data": {"content": text, "flags": EPHEMERAL}});
 
         match data["type"].as_u64() {
+            Some(2 | 4) if data["data"]["name"] == HELP => self.help_command(&data, callback).await,
             // コマンド
             Some(2) => {
                 let service = data["data"]["name"].as_str().unwrap_or_default().to_string();
@@ -524,6 +610,10 @@ impl Shared {
                 let (Some(service), Some(flags), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
                     return Ok(());
                 };
+                if service == HELP {
+                    let query = custom.splitn(3, ':').nth(2).unwrap_or_default();
+                    return self.help(&data, query, false, callback).await;
+                }
                 let service = service.to_string();
                 let deferred = if kind == 3 && flags.ends_with('m') {
                     Deferred::None

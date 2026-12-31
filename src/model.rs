@@ -84,6 +84,8 @@ macro_rules! permissions {
     ($($name:ident = $bit:literal),+ $(,)?) => {
         impl Permissions {
             $(pub const $name: Self = Self(1 << $bit);)+
+
+            const ALL: &[(Self, &str)] = &[$((Self::$name, stringify!($name))),+];
         }
     };
 }
@@ -134,6 +136,30 @@ permissions!(
 );
 
 impl Permissions {
+    /// 含まれる権限の、Discord の画面での呼び名。
+    pub(crate) fn labels(self) -> Vec<&'static str> {
+        let label = |(permission, name): &(Self, &'static str)| match *permission {
+            Self::ADMINISTRATOR => "管理者",
+            Self::KICK_MEMBERS => "メンバーをキック",
+            Self::BAN_MEMBERS => "メンバーをBAN",
+            Self::MANAGE_CHANNELS => "チャンネルの管理",
+            Self::MANAGE_GUILD => "サーバー管理",
+            Self::VIEW_AUDIT_LOG => "監査ログを表示",
+            Self::MANAGE_MESSAGES => "メッセージの管理",
+            Self::MUTE_MEMBERS => "メンバーをミュート",
+            Self::DEAFEN_MEMBERS => "メンバーのスピーカーをミュート",
+            Self::MOVE_MEMBERS => "メンバーを移動",
+            Self::MANAGE_NICKNAMES => "ニックネームの管理",
+            Self::MANAGE_ROLES => "ロールの管理",
+            Self::MANAGE_WEBHOOKS => "ウェブフックの管理",
+            Self::MANAGE_EVENTS => "イベントの管理",
+            Self::MANAGE_THREADS => "スレッドの管理",
+            Self::MODERATE_MEMBERS => "メンバーをタイムアウト",
+            _ => name,
+        };
+        Self::ALL.iter().filter(|(p, _)| self.contains(*p)).map(label).collect()
+    }
+
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
