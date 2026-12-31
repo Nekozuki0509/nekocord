@@ -170,8 +170,9 @@ async fn serve_http(
         let path = target.split("/api/v10/").nth(1).unwrap_or(target).to_string();
         let request = Request { method, path, headers: head.to_lowercase(), body };
 
-        // 自動で登録される /help は、どのテストにも出るので記録しない
-        let help = request.path.ends_with("/commands") && request.json()["name"] == "help";
+        // 自動で登録される /help と、そのためのアプリの ID の取得は、どのテストにも出るので記録しない
+        let help = request.path == "oauth2/applications/@me"
+            || request.path.ends_with("/commands") && request.json()["name"] == "help";
         let custom = overrides.lock().unwrap().iter().find_map(|f| f(&request));
         let (status, value) = custom.unwrap_or_else(|| default_response(&request));
         let text = if status == 204 { String::new() } else { value.to_string() };
